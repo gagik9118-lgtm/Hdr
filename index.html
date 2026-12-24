@@ -1,0 +1,132 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,user-scalable=no">
+<title>Hand Draw</title>
+<style>
+*{margin:0;padding:0;box-sizing:border-box}
+body{background:#0a0a12;color:#fff;font-family:system-ui,sans-serif;overflow:hidden;height:100dvh}
+video,canvas{position:absolute;top:0;left:0;width:100%;height:100%;object-fit:cover}
+video{transform:scaleX(-1)}
+canvas{pointer-events:none}
+#hud{position:absolute;top:12px;left:12px;right:12px;display:flex;justify-content:space-between;font-size:13px;z-index:10;text-shadow:0 1px 4px #000}
+#hud span{background:rgba(0,0,0,.45);padding:6px 10px;border-radius:8px}
+#ctl{position:absolute;bottom:18px;left:0;right:0;display:flex;gap:10px;justify-content:center;z-index:10}
+button{background:rgba(0,255,120,.15);border:2px solid #00ff78;color:#00ff78;padding:12px 18px;border-radius:14px;font-size:15px;font-weight:600}
+#err{position:absolute;top:50%;left:50%;transform:translate(-50%,-50%);text-align:center;padding:20px;background:rgba(255,0,0,.2);border:2px solid #f44;border-radius:14px;display:none;z-index:20;max-width:85%;font-size:13px;white-space:pre-wrap}
+</style>
+</head>
+<body>
+<video id="video" playsinline autoplay muted></video>
+<canvas id="canvas"></canvas>
+<div id="hud"><span id="status">загрузка…</span><span id="fps">0 fps</span></div>
+<div id="ctl">
+<button id="bClear">Очистить</button>
+<button id="bSkel">Скелет: ВКЛ</button>
+</div>
+<div id="err"></div>
+
+<script src="https://cdn.jsdelivr.net/npm/@mediapipe/drawing_utils/drawing_utils.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/@mediapipe/hands/hands.js"></script>
+
+<script>
+const v=document.getElementById('video'),c=document.getElementById('canvas'),x=c.getContext('2d');
+const st=document.getElementById('status'),fp=document.getElementById('fps'),er=document.getElementById('err');
+const bC=document.getElementById('bClear'),bS=document.getElementById('bSkel');
+let trail=[],skel=true,last=performance.now(),frames=0,busy=false;
+
+function showErr(msg){er.textContent=msg;er.style.display='block';st.textContent='ошибка';}
+window.onerror=(m,s,l)=>showErr('JS error: '+m+' @'+l);
+
+if(typeof Hands==='undefined'){showErr('MediaPipe не загрузился (CDN). Открой через Chrome по HTTPS.');}
+
+function resize(){
+  const d=devicePixelRatio||1,w=innerWidth,h=innerHeight;
+  c.width=w*d;c.height=h*d;c.style.width=w+'px';c.style.height=h+'px';
+  x.setTransform(d,0,0,d,0,0);
+}
+addEventListener('resize',resize);resize();
+
+let hands=null;
+if(typeof Hands!=='undefined'){
+  hands=new Hands({locateFile:f=>`https://cdn.jsdelivr.net/npm/@mediapipe/hands/${f}`});
+  hands.setOptions({maxNumHands:2,modelComplexity:0,minDetectionConfidence:.6,minTrackingConfidence:.6});
+  hands.onResults(onRes);
+}
+
+function onRes(r){
+  frames++;
+  const now=performance.now();
+  if(now-last>=500){fp.textContent=Math.round(frames*1000/(now-last))+' fps';frames=0;last=now;}
+  const W=innerWidth,H=innerHeight,d=devicePixelRatio||1;
+  x.setTransform(1,0,0,1,0,0);
+  x.clearRect(0,0,c.width,c.height);
+  if(r.image){
+    x.setTransform(-1,0,0,1,W*d,0);
+    x.drawImage(r.image,0,0,W*d,H*d);
+  }
+  x.setTransform(d,0,0,d,0,0);
+
+  if(r.multiHandLandmarks&&r.multiHandLandmarks.length){
+    st.textContent='рука найдена ♥';
+    for(const lm of r.multiHandLandmarks){
+      if(skel){
+        if(window.drawConnectors&&window.HAND_CONNECTIONS)
+          drawConnectors(x,lm,HAND_CONNECTIONS,{color:'rgba(0,255,120,.9)',lineWidth:3});
+        if(window.drawLandmarks)
+          drawLandmarks(x,lm,{color:'#00ff78',lineWidth:1,radius:4});
+      }
+      const t=lm[8],px=(1-t.x)*W,py=t.y*H;
+      trail.push({x:px,y:py,t:performance.now()});
+      if(trail.length>60)trail.shift();
+    }
+  }else{
+    st.textContent='рука не видна…';
+    if(trail.length)trail.shift();
+  }
+
+  x.lineCap='round';x.lineJoin='round';
+  for(let i=1;i<trail.length;i++){
+    const a=trail[i-1],b=trail[i];
+    const al=Math.max(0,1-(performance.now()-b.t)/1500);
+    if(al<=0)continue;
+    x.strokeStyle=`rgba(0,255,120,${al})`;
+    x.lineWidth=6*al+2;
+    x.beginPath();x.moveTo(a.x,a.y);x.lineTo(b.x,b.y);x.stroke();
+  }
+  if(trail.length){
+    const p=trail[trail.length-1];
+    x.fillStyle='rgba(0,255,120,.35)';
+    x.beginPath();x.arc(p.x,p.y,18,0,Math.PI*2);x.fill();
+    x.fillStyle='#00ff78';
+    x.beginPath();x.arc(p.x,p.y,9,0,Math.PI*2);x.fill();
+  }
+}
+
+async function loop(){
+  if(!busy&&v.readyState>=2&&hands){
+    busy=true;
+    try{await hands.send({image:v});}catch(e){console.warn(e);}
+    busy=false;
+  }
+  requestAnimationFrame(loop);
+}
+
+async function start(){
+  try{
+    const s=await navigator.mediaDevices.getUserMedia({video:{facingMode:'user'},audio:false});
+    v.srcObject=s;await v.play();
+    st.textContent='камера запущена';
+    loop();
+  }catch(e){
+    showErr('Камера: '+e.message+'\n\nНужен HTTPS (GitHub Pages) и разрешение.');
+  }
+}
+
+bC.onclick=()=>{trail=[];x.clearRect(0,0,c.width,c.height);};
+bS.onclick=()=>{skel=!skel;bS.textContent='Скелет: '+(skel?'ВКЛ':'ВЫКЛ');};
+start();
+</script>
+</body>
+</html>
