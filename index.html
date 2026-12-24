@@ -1,0 +1,580 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>Auto Night Vision Radar v2</title>
+    <style>
+        * { box-sizing: border-box; margin: 0; padding: 0; user-select: none; -webkit-tap-highlight-color: transparent; }
+        body {
+            background: #000;
+            color: #fff;
+            font-family: system-ui, -apple-system, sans-serif;
+            overflow: hidden;
+            width: 100vw;
+            height: 100vh;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            transition: background 0.3s;
+        }
+        body.nv-glow {
+            box-shadow: inset 0 0 55px rgba(0, 255, 85, 0.45);
+        }
+        canvas {
+            max-width: 100%;
+            max-height: 100%;
+            transform: scaleX(-1);
+        }
+        video { display: none; }
+
+        #hud-top {
+            position: absolute;
+            top: 12px;
+            left: 12px;
+            right: 12px;
+            z-index: 20;
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            gap: 6px;
+            pointer-events: none;
+        }
+        .badge {
+            background: rgba(0, 0, 0, 0.8);
+            padding: 6px 11px;
+            border-radius: 16px;
+            font-size: 11px;
+            border: 1px solid rgba(0, 255, 136, 0.35);
+            white-space: nowrap;
+        }
+        #fps { color: #00ff88; font-weight: bold; }
+        #light-badge { color: #00d2ff; font-weight: 700; }
+
+        #alert-banner {
+            position: absolute;
+            top: 52px;
+            left: 50%;
+            transform: translateX(-50%);
+            z-index: 25;
+            background: rgba(210, 15, 35, 0.94);
+            border: 2px solid #ff4d6d;
+            color: #fff;
+            padding: 9px 22px;
+            border-radius: 12px;
+            font-weight: 800;
+            font-size: 14px;
+            letter-spacing: 1.2px;
+            display: none;
+            box-shadow: 0 0 28px rgba(255, 0, 55, 0.75);
+            text-align: center;
+            pointer-events: none;
+            white-space: nowrap;
+        }
+
+        .ui-bottom {
+            position: absolute;
+            bottom: 22px;
+            left: 50%;
+            transform: translateX(-50%);
+            z-index: 20;
+            display: flex;
+            flex-wrap: wrap;
+            gap: 8px;
+            width: 96%;
+            justify-content: center;
+        }
+        button {
+            background: rgba(12, 22, 16, 0.92);
+            color: #00ff88;
+            border: 1px solid #00ff88;
+            padding: 10px 13px;
+            border-radius: 12px;
+            font-size: 12px;
+            font-weight: 700;
+        }
+        button.off {
+            color: #888;
+            border-color: #444;
+        }
+    </style>
+</head>
+<body>
+
+    <div id="hud-top">
+        <div class="badge" id="status">Запуск ПНВ...</div>
+        <div class="badge" id="light-badge">Свет: --%</div>
+        <div class="badge" id="fps">0 FPS</div>
+    </div>
+
+    <div id="alert-banner">⚠️ ЗАМЕЧЕН ОБЪЕКТ</div>
+
+    <video id="video" playsinline muted></video>
+    <canvas id="canvas"></canvas>
+
+    <div class="ui-bottom">
+        <button id="btn-nv" onclick="cycleNvMode()">ПНВ: АВТО</button>
+        <button id="btn-cam" onclick="switchCamera()">Камера: ФРОНТ</button>
+        <button id="btn-sound" onclick="toggleSound()">Сирена: ВКЛ</button>
+    </div>
+
+<script>
+    const video = document.getElementById('video');
+    const canvas = document.getElementById('canvas');
+    const ctx = canvas.getContext('2d', { alpha: false });
+    const statusEl = document.getElementById('status');
+    const lightBadge = document.getElementById('light-badge');
+    const fpsEl = document.getElementById('fps');
+    const alertBanner = document.getElementById('alert-banner');
+
+    const aiCanvas = document.createElement('canvas');
+    const aiCtx = aiCanvas.getContext('2d', { alpha: false, willReadFrequently: true });
+
+    const nvCanvas = document.createElement('canvas');
+    const nvCtx = nvCanvas.getContext('2d', { alpha: false });
+
+    const BONES = [
+        [11, 12], [11, 13], [13, 15], [12, 14], [14, 16],
+        [11, 23], [12, 24], [23, 24],
+        [23, 25], [25, 27], [24, 26], [26, 28],
+        [27, 31], [28, 32]
+    ];
+
+    let nvMode = 'AUTO';
+    let isNightActive = false;
+    let soundOn = true;
+    let facingMode = 'user';
+    let currentStream = null;
+
+    let latestPose = null;
+    let wasTargetPresent = false;
+    let alertTimeout = null;
+    let estimatedHeightCm = 0;
+
+    let frameCount = 0;
+    let lastTime = performance.now();
+    let lastLightCheck = 0;
+
+    const audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+    function playAlertBeep() {
+        if (!soundOn) return;
+        try {
+            if (audioCtx.state === 'suspended') audioCtx.resume();
+            const now = audioCtx.currentTime;
+            [0, 0.16].forEach((offset, i) => {
+                const osc = audioCtx.createOscillator();
+                const gain = audioCtx.createGain();
+                osc.type = 'sawtooth';
+                osc.frequency.value = i === 0 ? 880 : 1180;
+                gain.gain.setValueAtTime(0.22, now + offset);
+                gain.gain.exponentialRampToValueAtTime(0.001, now + offset + 0.13);
+                osc.connect(gain);
+                gain.connect(audioCtx.destination);
+                osc.start(now + offset);
+                osc.stop(now + offset + 0.13);
+            });
+        } catch (e) {}
+    }
+
+    function playNvSwitchSound(toNight) {
+        if (!soundOn) return;
+        try {
+            if (audioCtx.state === 'suspended') audioCtx.resume();
+            const osc = audioCtx.createOscillator();
+            const gain = audioCtx.createGain();
+            osc.type = 'sine';
+            osc.frequency.setValueAtTime(toNight ? 320 : 640, audioCtx.currentTime);
+            osc.frequency.exponentialRampToValueAtTime(toNight ? 960 : 320, audioCtx.currentTime + 0.18);
+            gain.gain.setValueAtTime(0.14, audioCtx.currentTime);
+            gain.gain.exponentialRampToValueAtTime(0.001, audioCtx.currentTime + 0.18);
+            osc.connect(gain);
+            gain.connect(audioCtx.destination);
+            osc.start();
+            osc.stop(audioCtx.currentTime + 0.18);
+        } catch (e) {}
+    }
+
+    function cycleNvMode() {
+        const btn = document.getElementById('btn-nv');
+        if (nvMode === 'AUTO') {
+            nvMode = 'ON';
+            btn.innerText = 'ПНВ: ВСЕГДА ВКЛ';
+            btn.classList.remove('off');
+            setNightState(true, false);
+        } else if (nvMode === 'ON') {
+            nvMode = 'OFF';
+            btn.innerText = 'ПНВ: ВЫКЛ';
+            btn.classList.add('off');
+            setNightState(false, false);
+        } else {
+            nvMode = 'AUTO';
+            btn.innerText = 'ПНВ: АВТО';
+            btn.classList.remove('off');
+        }
+    }
+
+    async function setNightState(active, withSound = true) {
+        if (isNightActive === active) return;
+        isNightActive = active;
+        document.body.classList.toggle('nv-glow', active && facingMode === 'user');
+        if (withSound) playNvSwitchSound(active);
+
+        if (currentStream) {
+            const track = currentStream.getVideoTracks()[0];
+            if (track && track.getCapabilities) {
+                try {
+                    const caps = track.getCapabilities();
+                    const advanced = [];
+                    if (caps.exposureCompensation) {
+                        advanced.push({
+                            exposureCompensation: active ? caps.exposureCompensation.max : 0
+                        });
+                    }
+                    if (advanced.length > 0) {
+                        await track.applyConstraints({ advanced });
+                    }
+                } catch (e) {}
+            }
+        }
+    }
+
+    function toggleSound() {
+        soundOn = !soundOn;
+        const btn = document.getElementById('btn-sound');
+        btn.innerText = soundOn ? 'Сирена: ВКЛ' : 'Сирена: ВЫКЛ';
+        btn.classList.toggle('off', !soundOn);
+    }
+
+    async function switchCamera() {
+        facingMode = facingMode === 'user' ? 'environment' : 'user';
+        const btn = document.getElementById('btn-cam');
+        btn.innerText = facingMode === 'user' ? 'Камера: ФРОНТ' : 'Камера: ЗАДНЯЯ';
+        canvas.style.transform = facingMode === 'user' ? 'scaleX(-1)' : 'scaleX(1)';
+        document.body.classList.toggle('nv-glow', isNightActive && facingMode === 'user');
+        await startCameraStream();
+    }
+
+    function fitCanvas() {
+        if (!video.videoWidth || !video.videoHeight) return;
+        canvas.width = video.videoWidth;
+        canvas.height = video.videoHeight;
+
+        nvCanvas.width = video.videoWidth;
+        nvCanvas.height = video.videoHeight;
+
+        aiCanvas.width = 224;
+        aiCanvas.height = Math.round(224 * (video.videoHeight / video.videoWidth));
+
+        const screenRatio = window.innerWidth / window.innerHeight;
+        const videoRatio = video.videoWidth / video.videoHeight;
+
+        if (screenRatio > videoRatio) {
+            canvas.style.height = '100vh';
+            canvas.style.width = 'auto';
+        } else {
+            canvas.style.width = '100vw';
+            canvas.style.height = 'auto';
+        }
+    }
+    window.addEventListener('resize', fitCanvas);
+
+    function checkAmbientLight(rawImageData) {
+        const data = rawImageData.data;
+        let sum = 0;
+        for (let i = 0; i < data.length; i += 64) {
+            sum += (data[i] * 0.299 + data[i + 1] * 0.587 + data[i + 2] * 0.114);
+        }
+        const samples = data.length / 64;
+        const avgBrightness = sum / samples;
+        const percent = Math.round((avgBrightness / 255) * 100);
+
+        lightBadge.innerText = isNightActive ? `ПНВ (${percent}%)` : `Свет: ${percent}%`;
+        lightBadge.style.color = isNightActive ? '#00ff88' : '#00d2ff';
+
+        if (nvMode === 'AUTO') {
+            if (!isNightActive && percent < 24) {
+                setNightState(true, true);
+            } else if (isNightActive && percent > 34) {
+                setNightState(false, true);
+            }
+        }
+    }
+
+    function applyNightVisionFrame(targetCtx, w, h) {
+        nvCtx.filter = 'brightness(360%) contrast(210%) saturate(0%)';
+        nvCtx.drawImage(video, 0, 0, w, h);
+        nvCtx.filter = 'none';
+
+        targetCtx.drawImage(nvCanvas, 0, 0, w, h);
+
+        targetCtx.fillStyle = 'rgba(0, 255, 80, 0.22)';
+        targetCtx.fillRect(0, 0, w, h);
+
+        targetCtx.fillStyle = 'rgba(0, 20, 5, 0.25)';
+        for (let y = 0; y < h; y += 6) {
+            targetCtx.fillRect(0, y, w, 2);
+        }
+    }
+
+    function estimateBodyHeight(lm) {
+        const nose = lm[0];
+        const lShoulder = lm[11], rShoulder = lm[12];
+        const lHip = lm[23], rHip = lm[24];
+        const lAnkle = lm[27], rAnkle = lm[28];
+
+        const headVis = nose.visibility > 0.45;
+        const anklesVis = (lAnkle.visibility > 0.4 || rAnkle.visibility > 0.4);
+        if (!headVis || !anklesVis) return null;
+
+        const midShoulderX = (lShoulder.x + rShoulder.x) / 2;
+        const midShoulderY = (lShoulder.y + rShoulder.y) / 2;
+        const midHipX = (lHip.x + rHip.x) / 2;
+        const midHipY = (lHip.y + rHip.y) / 2;
+        const midAnkleX = (lAnkle.x + rAnkle.x) / 2;
+        const midAnkleY = (lAnkle.y + rAnkle.y) / 2;
+
+        const torsoLen = Math.hypot(midShoulderX - midHipX, midShoulderY - midHipY);
+        const legLen = Math.hypot(midHipX - midAnkleX, midHipY - midAnkleY);
+        const headNeckLen = Math.hypot(nose.x - midShoulderX, nose.y - midShoulderY) * 1.45;
+        const totalBodyNorm = headNeckLen + torsoLen + legLen;
+
+        if (totalBodyNorm < 0.15) return null;
+
+        const shoulderWidth = Math.hypot(lShoulder.x - rShoulder.x, lShoulder.y - rShoulder.y);
+        const ratio = totalBodyNorm / Math.max(shoulderWidth, 0.04);
+
+        const rawCm = 172 * (ratio / 4.25);
+        const clamped = Math.max(145, Math.min(205, rawCm));
+
+        estimatedHeightCm = estimatedHeightCm === 0
+            ? clamped
+            : estimatedHeightCm * 0.85 + clamped * 0.15;
+
+        return Math.round(estimatedHeightCm);
+    }
+
+    function drawTargetHUD(lm, heightCm) {
+        const w = canvas.width;
+        const h = canvas.height;
+
+        ctx.beginPath();
+        ctx.strokeStyle = isNightActive ? '#00ff88' : '#ff0055';
+        ctx.lineWidth = 3;
+        for (let i = 0; i < BONES.length; i++) {
+            const a = lm[BONES[i][0]];
+            const b = lm[BONES[i][1]];
+            if (a.visibility > 0.32 && b.visibility > 0.32) {
+                ctx.moveTo(a.x * w, a.y * h);
+                ctx.lineTo(b.x * w, b.y * h);
+            }
+        }
+        ctx.stroke();
+
+        if (lm[0].visibility > 0.35) {
+            const headR = Math.abs(lm[7].x - lm[8].x) * w * 0.65 || 14;
+            ctx.beginPath();
+            ctx.arc(lm[0].x * w, lm[0].y * h, Math.max(10, headR), 0, Math.PI * 2);
+            ctx.stroke();
+        }
+
+        ctx.fillStyle = isNightActive ? '#ffffff' : '#00ff88';
+        for (let i = 11; i <= 28; i++) {
+            const p = lm[i];
+            if (p && p.visibility > 0.35) {
+                ctx.beginPath();
+                ctx.arc(p.x * w, p.y * h, 3.5, 0, Math.PI * 2);
+                ctx.fill();
+            }
+        }
+
+        let minX = 1, minY = 1, maxX = 0, maxY = 0;
+        for (let i = 0; i < lm.length; i++) {
+            if (lm[i].visibility > 0.35) {
+                if (lm[i].x < minX) minX = lm[i].x;
+                if (lm[i].y < minY) minY = lm[i].y;
+                if (lm[i].x > maxX) maxX = lm[i].x;
+                if (lm[i].y > maxY) maxY = lm[i].y;
+            }
+        }
+
+        const x1 = Math.max(8, minX * w - 16);
+        const y1 = Math.max(8, minY * h - 24);
+        const boxW = Math.min(w - x1 - 8, (maxX - minX) * w + 32);
+        const boxH = Math.min(h - y1 - 8, (maxY - minY) * h + 36);
+
+        ctx.strokeStyle = '#ff0055';
+        ctx.lineWidth = 2;
+        ctx.strokeRect(x1, y1, boxW, boxH);
+
+        const label = heightCm
+            ? `ОБЪЕКТ | РОСТ: ~${heightCm} СМ`
+            : `ОБЪЕКТ | ВСТАНЬ В ПОЛНЫЙ РОСТ`;
+
+        ctx.save();
+        const textX = x1 + boxW / 2;
+        const textY = Math.max(22, y1 - 8);
+        ctx.translate(textX, textY);
+        if (facingMode === 'user') ctx.scale(-1, 1);
+
+        ctx.font = 'bold 12px system-ui';
+        ctx.fillStyle = '#ff4d6d';
+        ctx.textAlign = 'center';
+        ctx.fillText(label, 0, 0);
+        ctx.restore();
+    }
+
+    const CDNS = [
+        'https://unpkg.com/@mediapipe/pose@0.5.1675469404',
+        'https://cdn.jsdelivr.net/npm/@mediapipe/pose@0.5.1675469404',
+        'https://fastly.jsdelivr.net/npm/@mediapipe/pose@0.5.1675469404'
+    ];
+
+    function loadScriptWithTimeout(url, timeout = 4500) {
+        return new Promise((resolve, reject) => {
+            const s = document.createElement('script');
+            s.src = url;
+            s.crossOrigin = 'anonymous';
+            const timer = setTimeout(() => { s.remove(); reject(); }, timeout);
+            s.onload = () => { clearTimeout(timer); resolve(); };
+            s.onerror = () => { clearTimeout(timer); s.remove(); reject(); };
+            document.body.appendChild(s);
+        });
+    }
+
+    async function initPose() {
+        let activeCdn = null;
+        for (let i = 0; i < CDNS.length; i++) {
+            statusEl.innerText = `Гружу ПНВ-радар (${i + 1}/${CDNS.length})...`;
+            try {
+                await loadScriptWithTimeout(`${CDNS[i]}/pose.js`, 4500);
+                activeCdn = CDNS[i];
+                break;
+            } catch (e) {}
+        }
+
+        if (!activeCdn || typeof Pose === 'undefined') {
+            statusEl.innerText = 'Ошибка сети (нет доступа к CDN)';
+            return null;
+        }
+
+        const pose = new Pose({
+            locateFile: (file) => `${activeCdn}/${file}`
+        });
+
+        pose.setOptions({
+            modelComplexity: 0,
+            smoothLandmarks: true,
+            enableSegmentation: false,
+            minDetectionConfidence: 0.5,
+            minTrackingConfidence: 0.5
+        });
+
+        pose.onResults((results) => {
+            if (results.poseLandmarks) {
+                latestPose = results.poseLandmarks;
+
+                if (!wasTargetPresent) {
+                    wasTargetPresent = true;
+                    playAlertBeep();
+                    alertBanner.style.display = 'block';
+                    clearTimeout(alertTimeout);
+                    alertTimeout = setTimeout(() => {
+                        alertBanner.style.display = 'none';
+                    }, 2800);
+                }
+
+                statusEl.innerText = '⚠️ ОБЪЕКТ В ЗОНЕ';
+            } else {
+                latestPose = null;
+                wasTargetPresent = false;
+                estimatedHeightCm = 0;
+                statusEl.innerText = isNightActive ? 'ПНВ: поиск цели...' : 'сектор чист...';
+            }
+        });
+
+        return pose;
+    }
+
+    async function startCameraStream() {
+        if (currentStream) {
+            currentStream.getTracks().forEach(t => t.stop());
+        }
+        const stream = await navigator.mediaDevices.getUserMedia({
+            video: {
+                facingMode: facingMode,
+                width: { ideal: 480 },
+                height: { ideal: 360 },
+                frameRate: { ideal: 30 }
+            },
+            audio: false
+        });
+        currentStream = stream;
+        video.srcObject = stream;
+        await video.play();
+        fitCanvas();
+    }
+
+    async function startApp() {
+        try {
+            await startCameraStream();
+            const pose = await initPose();
+            let aiBusy = false;
+
+            function renderLoop() {
+                frameCount++;
+                const now = performance.now();
+                if (now - lastTime >= 1000) {
+                    fpsEl.innerText = `${frameCount} FPS`;
+                    fpsEl.style.color = frameCount >= 20 ? '#00ff88' : '#ffaa00';
+                    frameCount = 0;
+                    lastTime = now;
+                }
+
+                if (video.readyState >= 2) {
+                    if (now - lastLightCheck > 350) {
+                        lastLightCheck = now;
+                        aiCtx.filter = 'none';
+                        aiCtx.drawImage(video, 0, 0, aiCanvas.width, aiCanvas.height);
+                        const rawPixels = aiCtx.getImageData(0, 0, aiCanvas.width, aiCanvas.height);
+                        checkAmbientLight(rawPixels);
+                    }
+
+                    if (pose && !aiBusy) {
+                        aiBusy = true;
+                        if (isNightActive) {
+                            aiCtx.filter = 'brightness(360%) contrast(210%) saturate(0%)';
+                            aiCtx.drawImage(video, 0, 0, aiCanvas.width, aiCanvas.height);
+                            aiCtx.filter = 'none';
+                        } else {
+                            aiCtx.drawImage(video, 0, 0, aiCanvas.width, aiCanvas.height);
+                        }
+                        pose.send({ image: aiCanvas }).finally(() => {
+                            aiBusy = false;
+                        });
+                    }
+
+                    if (isNightActive) {
+                        applyNightVisionFrame(ctx, canvas.width, canvas.height);
+                    } else {
+                        ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
+                    }
+
+                    if (latestPose) {
+                        const hCm = estimateBodyHeight(latestPose);
+                        drawTargetHUD(latestPose, hCm);
+                    }
+                }
+
+                requestAnimationFrame(renderLoop);
+            }
+
+            renderLoop();
+        } catch (err) {
+            statusEl.innerText = 'Ошибка камеры: ' + err.message;
+        }
+    }
+
+    startApp();
+</script>
+</body>
+</html>
