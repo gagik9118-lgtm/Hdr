@@ -3,7 +3,7 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
-    <title>Auto Night Vision Radar Redmi 12</title>
+    <title>Auto Night Vision Radar v2</title>
     <style>
         * { box-sizing: border-box; margin: 0; padding: 0; user-select: none; -webkit-tap-highlight-color: transparent; }
         body {
@@ -18,9 +18,8 @@
             justify-content: center;
             transition: background 0.3s;
         }
-        /* Мягкая подсветка рамки экрана в авто-ночном режиме для фронталки */
         body.nv-glow {
-            box-shadow: inset 0 0 45px rgba(0, 255, 85, 0.35);
+            box-shadow: inset 0 0 55px rgba(0, 255, 85, 0.45);
         }
         canvas {
             max-width: 100%;
@@ -42,11 +41,11 @@
             pointer-events: none;
         }
         .badge {
-            background: rgba(0, 0, 0, 0.78);
+            background: rgba(0, 0, 0, 0.8);
             padding: 6px 11px;
             border-radius: 16px;
             font-size: 11px;
-            border: 1px solid rgba(0, 255, 136, 0.3);
+            border: 1px solid rgba(0, 255, 136, 0.35);
             white-space: nowrap;
         }
         #fps { color: #00ff88; font-weight: bold; }
@@ -58,7 +57,7 @@
             left: 50%;
             transform: translateX(-50%);
             z-index: 25;
-            background: rgba(210, 15, 35, 0.92);
+            background: rgba(210, 15, 35, 0.94);
             border: 2px solid #ff4d6d;
             color: #fff;
             padding: 9px 22px;
@@ -67,7 +66,7 @@
             font-size: 14px;
             letter-spacing: 1.2px;
             display: none;
-            box-shadow: 0 0 28px rgba(255, 0, 55, 0.7);
+            box-shadow: 0 0 28px rgba(255, 0, 55, 0.75);
             text-align: center;
             pointer-events: none;
             white-space: nowrap;
@@ -103,7 +102,7 @@
 <body>
 
     <div id="hud-top">
-        <div class="badge" id="status">Запуск сенсоров...</div>
+        <div class="badge" id="status">Запуск ПНВ...</div>
         <div class="badge" id="light-badge">Свет: --%</div>
         <div class="badge" id="fps">0 FPS</div>
     </div>
@@ -128,11 +127,9 @@
     const fpsEl = document.getElementById('fps');
     const alertBanner = document.getElementById('alert-banner');
 
-    // Буфер для нейросети и замера яркости (160x120 — сверхбыстрый анализ)
     const aiCanvas = document.createElement('canvas');
     const aiCtx = aiCanvas.getContext('2d', { alpha: false, willReadFrequently: true });
 
-    // Буфер для усиления света ПНВ
     const nvCanvas = document.createElement('canvas');
     const nvCtx = nvCanvas.getContext('2d', { alpha: false });
 
@@ -143,7 +140,6 @@
         [27, 31], [28, 32]
     ];
 
-    // Режимы ПНВ: 'AUTO' (сам включает зелёный ПНВ в темноте), 'ON' (всегда), 'OFF' (выкл)
     let nvMode = 'AUTO';
     let isNightActive = false;
     let soundOn = true;
@@ -170,7 +166,7 @@
                 const gain = audioCtx.createGain();
                 osc.type = 'sawtooth';
                 osc.frequency.value = i === 0 ? 880 : 1180;
-                gain.gain.setValueAtTime(0.2, now + offset);
+                gain.gain.setValueAtTime(0.22, now + offset);
                 gain.gain.exponentialRampToValueAtTime(0.001, now + offset + 0.13);
                 osc.connect(gain);
                 gain.connect(audioCtx.destination);
@@ -189,7 +185,7 @@
             osc.type = 'sine';
             osc.frequency.setValueAtTime(toNight ? 320 : 640, audioCtx.currentTime);
             osc.frequency.exponentialRampToValueAtTime(toNight ? 960 : 320, audioCtx.currentTime + 0.18);
-            gain.gain.setValueAtTime(0.12, audioCtx.currentTime);
+            gain.gain.setValueAtTime(0.14, audioCtx.currentTime);
             gain.gain.exponentialRampToValueAtTime(0.001, audioCtx.currentTime + 0.18);
             osc.connect(gain);
             gain.connect(audioCtx.destination);
@@ -217,14 +213,12 @@
         }
     }
 
-    // Включение/выключение ночного сенсора + аппаратный буст экспозиции камеры
     async function setNightState(active, withSound = true) {
         if (isNightActive === active) return;
         isNightActive = active;
         document.body.classList.toggle('nv-glow', active && facingMode === 'user');
         if (withSound) playNvSwitchSound(active);
 
-        // Пробуем аппаратно выкрутить светочувствительность/экспозицию камеры Redmi 12
         if (currentStream) {
             const track = currentStream.getVideoTracks()[0];
             if (track && track.getCapabilities) {
@@ -284,23 +278,20 @@
     }
     window.addEventListener('resize', fitCanvas);
 
-    // Замер реальной освещённости комнаты по пикселям сырого кадра (0..100%)
     function checkAmbientLight(rawImageData) {
         const data = rawImageData.data;
         let sum = 0;
-        // Читаем каждый 16-й пиксель для нулевой нагрузки на CPU
         for (let i = 0; i < data.length; i += 64) {
             sum += (data[i] * 0.299 + data[i + 1] * 0.587 + data[i + 2] * 0.114);
         }
         const samples = data.length / 64;
-        const avgBrightness = sum / samples; // 0..255
+        const avgBrightness = sum / samples;
         const percent = Math.round((avgBrightness / 255) * 100);
 
         lightBadge.innerText = isNightActive ? `ПНВ (${percent}%)` : `Свет: ${percent}%`;
         lightBadge.style.color = isNightActive ? '#00ff88' : '#00d2ff';
 
         if (nvMode === 'AUTO') {
-            // Гистерезис: если свет упал ниже 24% -> врубаем ПНВ; если включили свет > 34% -> возвращаем обычный режим
             if (!isNightActive && percent < 24) {
                 setNightState(true, true);
             } else if (isNightActive && percent > 34) {
@@ -309,7 +300,6 @@
         }
     }
 
-    // Усиление сигнала в ночном режиме + лёгкая сетка визора ПНВ
     function applyNightVisionFrame(targetCtx, w, h) {
         nvCtx.filter = 'brightness(360%) contrast(210%) saturate(0%)';
         nvCtx.drawImage(video, 0, 0, w, h);
@@ -317,11 +307,9 @@
 
         targetCtx.drawImage(nvCanvas, 0, 0, w, h);
 
-        // Зелёный люминофор ПНВ
         targetCtx.fillStyle = 'rgba(0, 255, 80, 0.22)';
         targetCtx.fillRect(0, 0, w, h);
 
-        // Тонкие горизонтальные линии сканера ПНВ
         targetCtx.fillStyle = 'rgba(0, 20, 5, 0.25)';
         for (let y = 0; y < h; y += 6) {
             targetCtx.fillRect(0, y, w, 2);
@@ -369,7 +357,6 @@
         const w = canvas.width;
         const h = canvas.height;
 
-        // 1. Боевой скелет цели
         ctx.beginPath();
         ctx.strokeStyle = isNightActive ? '#00ff88' : '#ff0055';
         ctx.lineWidth = 3;
@@ -383,7 +370,6 @@
         }
         ctx.stroke();
 
-        // Голова
         if (lm[0].visibility > 0.35) {
             const headR = Math.abs(lm[7].x - lm[8].x) * w * 0.65 || 14;
             ctx.beginPath();
@@ -391,7 +377,6 @@
             ctx.stroke();
         }
 
-        // Суставы
         ctx.fillStyle = isNightActive ? '#ffffff' : '#00ff88';
         for (let i = 11; i <= 28; i++) {
             const p = lm[i];
@@ -402,7 +387,6 @@
             }
         }
 
-        // 2. Тактическая рамка захвата
         let minX = 1, minY = 1, maxX = 0, maxY = 0;
         for (let i = 0; i < lm.length; i++) {
             if (lm[i].visibility > 0.35) {
@@ -422,7 +406,6 @@
         ctx.lineWidth = 2;
         ctx.strokeRect(x1, y1, boxW, boxH);
 
-        // 3. Надпись с ростом
         const label = heightCm
             ? `ОБЪЕКТ | РОСТ: ~${heightCm} СМ`
             : `ОБЪЕКТ | ВСТАНЬ В ПОЛНЫЙ РОСТ`;
@@ -461,7 +444,7 @@
     async function initPose() {
         let activeCdn = null;
         for (let i = 0; i < CDNS.length; i++) {
-            statusEl.innerText = `Гружу радар (${i + 1}/${CDNS.length})...`;
+            statusEl.innerText = `Гружу ПНВ-радар (${i + 1}/${CDNS.length})...`;
             try {
                 await loadScriptWithTimeout(`${CDNS[i]}/pose.js`, 4500);
                 activeCdn = CDNS[i];
@@ -548,7 +531,6 @@
                 }
 
                 if (video.readyState >= 2) {
-                    // Каждые 350 мс замеряем реальную освещённость комнаты по сырому видеопотоку
                     if (now - lastLightCheck > 350) {
                         lastLightCheck = now;
                         aiCtx.filter = 'none';
