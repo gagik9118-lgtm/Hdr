@@ -3,7 +3,7 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
-    <title>Hand Skeleton Redmi 12</title>
+    <title>AI Push-Up Counter Redmi 12</title>
     <style>
         * { box-sizing: border-box; margin: 0; padding: 0; user-select: none; -webkit-tap-highlight-color: transparent; }
         body {
@@ -24,7 +24,7 @@
         }
         video { display: none; }
 
-        #hud {
+        #hud-top {
             position: absolute;
             top: 12px;
             left: 12px;
@@ -32,16 +32,50 @@
             z-index: 20;
             display: flex;
             justify-content: space-between;
+            align-items: flex-start;
             pointer-events: none;
         }
         .badge {
-            background: rgba(0, 0, 0, 0.65);
+            background: rgba(0, 0, 0, 0.7);
             padding: 6px 12px;
-            border-radius: 20px;
+            border-radius: 16px;
             font-size: 13px;
-            border: 1px solid rgba(255,255,255,0.1);
+            border: 1px solid rgba(255,255,255,0.12);
         }
         #fps { color: #00ff88; font-weight: bold; }
+
+        #counter-box {
+            position: absolute;
+            top: 56px;
+            left: 50%;
+            transform: translateX(-50%);
+            z-index: 20;
+            background: rgba(0, 0, 0, 0.75);
+            border: 2px solid #00ff88;
+            border-radius: 20px;
+            padding: 8px 28px;
+            text-align: center;
+            pointer-events: none;
+            box-shadow: 0 0 20px rgba(0, 255, 136, 0.25);
+        }
+        #count-label {
+            font-size: 11px;
+            text-transform: uppercase;
+            letter-spacing: 1.5px;
+            color: #aaa;
+        }
+        #count-num {
+            font-size: 54px;
+            font-weight: 800;
+            line-height: 1;
+            color: #00ff88;
+            margin: 2px 0;
+        }
+        #stage-text {
+            font-size: 13px;
+            font-weight: 700;
+            color: #fff;
+        }
 
         .ui-bottom {
             position: absolute;
@@ -50,41 +84,18 @@
             transform: translateX(-50%);
             z-index: 20;
             display: flex;
-            flex-direction: column;
-            align-items: center;
-            gap: 10px;
-            width: 96%;
-        }
-        .colors {
-            display: flex;
-            gap: 10px;
-            background: rgba(0, 0, 0, 0.65);
-            padding: 6px 14px;
-            border-radius: 20px;
-        }
-        .color-dot {
-            width: 24px;
-            height: 24px;
-            border-radius: 50%;
-            border: 2px solid transparent;
-            cursor: pointer;
-        }
-        .color-dot.active { border-color: #fff; transform: scale(1.15); }
-
-        .controls {
-            display: flex;
-            flex-wrap: wrap;
+            gap: 8px;
+            width: 94%;
             justify-content: center;
-            gap: 6px;
         }
         button {
-            background: rgba(15, 25, 18, 0.85);
+            background: rgba(15, 25, 18, 0.88);
             color: #00ff88;
             border: 1px solid #00ff88;
-            padding: 8px 12px;
-            border-radius: 10px;
-            font-size: 12px;
-            font-weight: 600;
+            padding: 10px 16px;
+            border-radius: 12px;
+            font-size: 13px;
+            font-weight: 700;
         }
         button.off {
             color: #999;
@@ -94,28 +105,24 @@
 </head>
 <body>
 
-    <div id="hud">
+    <div id="hud-top">
         <div class="badge" id="status">Запуск камеры...</div>
         <div class="badge" id="fps">0 FPS</div>
+    </div>
+
+    <div id="counter-box">
+        <div id="count-label">Отжимания</div>
+        <div id="count-num">0</div>
+        <div id="stage-text">ВСТАНЬ В УПОР</div>
     </div>
 
     <video id="video" playsinline muted></video>
     <canvas id="canvas"></canvas>
 
     <div class="ui-bottom">
-        <div class="colors">
-            <div class="color-dot active" style="background:#00ff88" data-color="#00ff88"></div>
-            <div class="color-dot" style="background:#00d2ff" data-color="#00d2ff"></div>
-            <div class="color-dot" style="background:#ff4dff" data-color="#ff4dff"></div>
-            <div class="color-dot" style="background:#ffaa00" data-color="#ffaa00"></div>
-            <div class="color-dot" style="background:#ffffff" data-color="#ffffff"></div>
-        </div>
-        <div class="controls">
-            <button id="btn-draw" class="off" onclick="toggleDraw()">Рисовать: ВЫКЛ</button>
-            <button id="btn-skel" onclick="toggleSkel()">Скелет: ВКЛ</button>
-            <button onclick="clearLines()">Очистить</button>
-            <button id="btn-size" onclick="cycleSize()">Толщина: 8</button>
-        </div>
+        <button id="btn-skel" onclick="toggleSkel()">Скелет: ВКЛ</button>
+        <button onclick="resetCount()">Сброс: 0</button>
+        <button id="btn-sound" onclick="toggleSound()">Звук: ВКЛ</button>
     </div>
 
 <script>
@@ -124,48 +131,51 @@
     const ctx = canvas.getContext('2d', { alpha: false });
     const statusEl = document.getElementById('status');
     const fpsEl = document.getElementById('fps');
-
-    const drawCanvas = document.createElement('canvas');
-    const drawCtx = drawCanvas.getContext('2d');
+    const countNumEl = document.getElementById('count-num');
+    const stageTextEl = document.getElementById('stage-text');
 
     const aiCanvas = document.createElement('canvas');
     const aiCtx = aiCanvas.getContext('2d', { alpha: false });
 
-    const BONES = [
-        [0,1],[1,2],[2,3],[3,4],
-        [0,5],[5,6],[6,7],[7,8],
-        [5,9],[9,10],[10,11],[11,12],
-        [9,13],[13,14],[14,15],[15,16],
-        [13,17],[0,17],[17,18],[18,19],[19,20]
+    // Основные кости тела для скелета (MediaPipe Pose индексы)
+    const POSE_BONES = [
+        [11, 12], // плечи
+        [11, 13], [13, 15], // левая рука
+        [12, 14], [14, 16], // правая рука
+        [11, 23], [12, 24], // корпус
+        [23, 24], // таз
+        [23, 25], [25, 27], // левая нога
+        [24, 26], [26, 28]  // правая нога
     ];
 
-    let isDrawing = false;
+    let count = 0;
+    let stage = 'UP'; // 'UP' или 'DOWN'
     let showSkeleton = true;
-    let strokeColor = '#00ff88';
-    let strokeWidth = 8;
-    let lastPoint = null;
-    let latestLandmarks = null;
-    let hands = null;
-    let aiBusy = false;
+    let soundOn = true;
+    let latestPose = null;
+    let currentAngle = 180;
+    let smoothAngle = 180;
 
     let frameCount = 0;
     let lastTime = performance.now();
 
-    document.querySelectorAll('.color-dot').forEach(dot => {
-        dot.addEventListener('click', () => {
-            document.querySelectorAll('.color-dot').forEach(d => d.classList.remove('active'));
-            dot.classList.add('active');
-            strokeColor = dot.dataset.color;
-            lastPoint = null;
-        });
-    });
-
-    function toggleDraw() {
-        isDrawing = !isDrawing;
-        lastPoint = null;
-        const btn = document.getElementById('btn-draw');
-        btn.innerText = isDrawing ? 'Рисовать: ВКЛ' : 'Рисовать: ВЫКЛ';
-        btn.classList.toggle('off', !isDrawing);
+    // Звуковой сигнал при каждом засчитанном повторении (без внешних файлов)
+    const audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+    function beep(freq = 880, duration = 0.12) {
+        if (!soundOn) return;
+        try {
+            if (audioCtx.state === 'suspended') audioCtx.resume();
+            const osc = audioCtx.createOscillator();
+            const gain = audioCtx.createGain();
+            osc.type = 'sine';
+            osc.frequency.value = freq;
+            gain.gain.setValueAtTime(0.15, audioCtx.currentTime);
+            gain.gain.exponentialRampToValueAtTime(0.001, audioCtx.currentTime + duration);
+            osc.connect(gain);
+            gain.connect(audioCtx.destination);
+            osc.start();
+            osc.stop(audioCtx.currentTime + duration);
+        } catch (e) {}
     }
 
     function toggleSkel() {
@@ -175,23 +185,33 @@
         btn.classList.toggle('off', !showSkeleton);
     }
 
-    function clearLines() {
-        drawCtx.clearRect(0, 0, drawCanvas.width, drawCanvas.height);
-        lastPoint = null;
+    function toggleSound() {
+        soundOn = !soundOn;
+        const btn = document.getElementById('btn-sound');
+        btn.innerText = soundOn ? 'Звук: ВКЛ' : 'Звук: ВЫКЛ';
+        btn.classList.toggle('off', !soundOn);
     }
 
-    function cycleSize() {
-        const sizes = [4, 8, 14, 22];
-        strokeWidth = sizes[(sizes.indexOf(strokeWidth) + 1) % sizes.length];
-        document.getElementById('btn-size').innerText = 'Толщина: ' + strokeWidth;
+    function resetCount() {
+        count = 0;
+        stage = 'UP';
+        countNumEl.innerText = '0';
+        stageTextEl.innerText = 'ВСТАНЬ В УПОР';
+        stageTextEl.style.color = '#fff';
+    }
+
+    // Расчёт угла между 3 точками (Плечо - Локоть - Запястье)
+    function calcAngle(a, b, c) {
+        const radians = Math.atan2(c.y - b.y, c.x - b.x) - Math.atan2(a.y - b.y, a.x - b.x);
+        let angle = Math.abs(radians * 180.0 / Math.PI);
+        if (angle > 180.0) angle = 360.0 - angle;
+        return angle;
     }
 
     function fitCanvas() {
         if (!video.videoWidth || !video.videoHeight) return;
         canvas.width = video.videoWidth;
         canvas.height = video.videoHeight;
-        drawCanvas.width = video.videoWidth;
-        drawCanvas.height = video.videoHeight;
 
         aiCanvas.width = 256;
         aiCanvas.height = Math.round(256 * (video.videoHeight / video.videoWidth));
@@ -209,101 +229,163 @@
     }
     window.addEventListener('resize', fitCanvas);
 
-    function drawHandSkeleton(landmarks) {
+    // Отрисовка скелета, шкалы прогресса и угла сгибания локтя
+    function drawBodyHUD(lm) {
         const w = canvas.width;
         const h = canvas.height;
 
+        // Выбираем ту руку, которая лучше видна камере (боковой ракурс)
+        const leftVis = (lm[11].visibility + lm[13].visibility + lm[15].visibility) / 3;
+        const rightVis = (lm[12].visibility + lm[14].visibility + lm[16].visibility) / 3;
+
+        const isLeft = leftVis >= rightVis;
+        const shoulder = isLeft ? lm[11] : lm[12];
+        const elbow = isLeft ? lm[13] : lm[14];
+        const wrist = isLeft ? lm[15] : lm[16];
+        const hip = isLeft ? lm[23] : lm[24];
+        const ankle = isLeft ? lm[27] : lm[28];
+
+        if (Math.max(leftVis, rightVis) > 0.45) {
+            const rawAngle = calcAngle(shoulder, elbow, wrist);
+            smoothAngle = smoothAngle * 0.65 + rawAngle * 0.35;
+            currentAngle = Math.round(smoothAngle);
+
+            // Логика счёта отжиманий
+            if (currentAngle > 155) {
+                if (stage === 'DOWN') {
+                    count++;
+                    countNumEl.innerText = count;
+                    beep(950, 0.14);
+                }
+                stage = 'UP';
+                stageTextEl.innerText = 'ВЕРХ (' + currentAngle + '°) — ОПУСКАЙСЯ';
+                stageTextEl.style.color = '#00ff88';
+            } else if (currentAngle < 95) {
+                if (stage === 'UP') {
+                    beep(520, 0.08);
+                }
+                stage = 'DOWN';
+                stageTextEl.innerText = 'НИЗ (' + currentAngle + '°) — ЖМИ ВВЕРХ!';
+                stageTextEl.style.color = '#ffaa00';
+            } else {
+                stageTextEl.innerText = (stage === 'UP' ? 'ОПУСКАЙСЯ: ' : 'ВЫЖИМАЙ: ') + currentAngle + '°';
+            }
+        }
+
+        if (!showSkeleton) return;
+
+        // 1. Рисуем линии тела
         ctx.beginPath();
-        ctx.strokeStyle = '#00ff88';
-        ctx.lineWidth = 2.5;
-        for (let i = 0; i < BONES.length; i++) {
-            const a = landmarks[BONES[i][0]];
-            const b = landmarks[BONES[i][1]];
-            ctx.moveTo(a.x * w, a.y * h);
-            ctx.lineTo(b.x * w, b.y * h);
+        ctx.strokeStyle = stage === 'DOWN' ? '#ffaa00' : '#00ff88';
+        ctx.lineWidth = 3;
+        for (let i = 0; i < POSE_BONES.length; i++) {
+            const a = lm[POSE_BONES[i][0]];
+            const b = lm[POSE_BONES[i][1]];
+            if (a.visibility > 0.4 && b.visibility > 0.4) {
+                ctx.moveTo(a.x * w, a.y * h);
+                ctx.lineTo(b.x * w, b.y * h);
+            }
         }
         ctx.stroke();
 
-        ctx.fillStyle = '#ff0055';
-        for (let i = 0; i < landmarks.length; i++) {
-            const p = landmarks[i];
+        // 2. Рисуем суставы
+        const keyPoints = [11, 12, 13, 14, 15, 16, 23, 24, 25, 26, 27, 28];
+        for (let idx of keyPoints) {
+            const p = lm[idx];
+            if (p.visibility > 0.4) {
+                ctx.beginPath();
+                ctx.arc(p.x * w, p.y * h, 4.5, 0, Math.PI * 2);
+                ctx.fillStyle = (idx === 13 || idx === 14) ? '#ff0055' : '#ffffff';
+                ctx.fill();
+            }
+        }
+
+        // 3. Дуга угла прямо на рабочем локте (отзеркаливаем текст обратно, чтобы читался нормально)
+        if (elbow.visibility > 0.45) {
+            const ex = elbow.x * w;
+            const ey = elbow.y * h;
+
             ctx.beginPath();
-            ctx.arc(p.x * w, p.y * h, 3, 0, Math.PI * 2);
-            ctx.fill();
+            ctx.arc(ex, ey, 14, 0, Math.PI * 2);
+            ctx.strokeStyle = '#ff0055';
+            ctx.lineWidth = 2.5;
+            ctx.stroke();
+
+            ctx.save();
+            ctx.translate(ex, ey - 18);
+            ctx.scale(-1, 1);
+            ctx.font = 'bold 14px system-ui';
+            ctx.fillStyle = '#00ff88';
+            ctx.textAlign = 'center';
+            ctx.fillText(currentAngle + '°', 0, 0);
+            ctx.restore();
         }
     }
 
-    function loadScriptWithFallback(urls) {
+    // Загрузка MediaPipe Pose с автоперебором зеркал (чтобы не зависало в РФ)
+    const CDNS = [
+        'https://unpkg.com/@mediapipe/pose@0.5.1675469404',
+        'https://cdn.jsdelivr.net/npm/@mediapipe/pose@0.5.1675469404',
+        'https://fastly.jsdelivr.net/npm/@mediapipe/pose@0.5.1675469404'
+    ];
+
+    function loadScriptWithTimeout(url, timeout = 4500) {
         return new Promise((resolve, reject) => {
-            let idx = 0;
-            function tryNext() {
-                if (idx >= urls.length) {
-                    reject(new Error('CDN недоступен'));
-                    return;
-                }
-                const s = document.createElement('script');
-                s.src = urls[idx];
-                s.crossOrigin = 'anonymous';
-                const timer = setTimeout(() => {
-                    s.remove();
-                    idx++;
-                    tryNext();
-                }, 4000);
-                s.onload = () => {
-                    clearTimeout(timer);
-                    resolve(urls[idx]);
-                };
-                s.onerror = () => {
-                    clearTimeout(timer);
-                    s.remove();
-                    idx++;
-                    tryNext();
-                };
-                document.head.appendChild(s);
-            }
-            tryNext();
+            const s = document.createElement('script');
+            s.src = url;
+            s.crossOrigin = 'anonymous';
+            const timer = setTimeout(() => {
+                s.remove();
+                reject(new Error('timeout'));
+            }, timeout);
+            s.onload = () => { clearTimeout(timer); resolve(); };
+            s.onerror = () => { clearTimeout(timer); s.remove(); reject(new Error('error')); };
+            document.body.appendChild(s);
         });
     }
 
-    async function initAI() {
-        statusEl.innerText = 'Гружу нейросеть...';
-        try {
-            const loadedUrl = await loadScriptWithFallback([
-                'https://unpkg.com/@mediapipe/hands@0.4.1675469240/hands.js',
-                'https://cdn.jsdelivr.net/npm/@mediapipe/hands@0.4.1675469240/hands.js',
-                'https://fastly.jsdelivr.net/npm/@mediapipe/hands@0.4.1675469240/hands.js'
-            ]);
-            const baseUrl = loadedUrl.replace('/hands.js', '/');
-
-            hands = new Hands({
-                locateFile: (file) => baseUrl + file
-            });
-
-            hands.setOptions({
-                maxNumHands: 1,
-                modelComplexity: 0,
-                minDetectionConfidence: 0.55,
-                minTrackingConfidence: 0.5
-            });
-
-            hands.onResults((results) => {
-                if (results.multiHandLandmarks && results.multiHandLandmarks.length > 0) {
-                    latestLandmarks = results.multiHandLandmarks[0];
-                    statusEl.innerText = 'рука найдена ♥';
-                } else {
-                    latestLandmarks = null;
-                    statusEl.innerText = 'рука не видна...';
-                    lastPoint = null;
-                }
-            });
-
-            statusEl.innerText = 'Покажи руку...';
-        } catch (e) {
-            statusEl.innerText = 'Ошибка сети (проверь интернет/VPN)';
+    async function initPose() {
+        let activeCdn = null;
+        for (let i = 0; i < CDNS.length; i++) {
+            statusEl.innerText = `Гружу скелет (${i + 1}/${CDNS.length})...`;
+            try {
+                await loadScriptWithTimeout(`${CDNS[i]}/pose.js`, 4500);
+                activeCdn = CDNS[i];
+                break;
+            } catch (e) {}
         }
+
+        if (!activeCdn || typeof Pose === 'undefined') {
+            statusEl.innerText = 'Ошибка сети: скачай pose.js в папку';
+            return null;
+        }
+
+        const pose = new Pose({
+            locateFile: (file) => `${activeCdn}/${file}`
+        });
+
+        pose.setOptions({
+            modelComplexity: 0, // Lite-модель для высокого FPS на Redmi 12
+            smoothLandmarks: true,
+            enableSegmentation: false,
+            minDetectionConfidence: 0.55,
+            minTrackingConfidence: 0.55
+        });
+
+        pose.onResults((results) => {
+            if (results.poseLandmarks) {
+                latestPose = results.poseLandmarks;
+                statusEl.innerText = 'тело в кадре ♥';
+            } else {
+                latestPose = null;
+                statusEl.innerText = 'отойди дальше в кадр...';
+            }
+        });
+
+        return pose;
     }
 
-    async function startCamera() {
+    async function startApp() {
         try {
             const stream = await navigator.mediaDevices.getUserMedia({
                 video: {
@@ -318,64 +400,33 @@
             await video.play();
             fitCanvas();
 
-            initAI();
+            const pose = await initPose();
+            let aiBusy = false;
 
             function renderLoop() {
                 frameCount++;
                 const now = performance.now();
                 if (now - lastTime >= 1000) {
                     fpsEl.innerText = `${frameCount} FPS`;
-                    fpsEl.style.color = frameCount >= 24 ? '#00ff88' : '#ffaa00';
+                    fpsEl.style.color = frameCount >= 20 ? '#00ff88' : '#ffaa00';
                     frameCount = 0;
                     lastTime = now;
                 }
 
                 if (video.readyState >= 2) {
-                    if (hands && !aiBusy) {
+                    if (pose && !aiBusy) {
                         aiBusy = true;
                         aiCtx.drawImage(video, 0, 0, aiCanvas.width, aiCanvas.height);
-                        hands.send({ image: aiCanvas }).finally(() => {
+                        pose.send({ image: aiCanvas }).finally(() => {
                             aiBusy = false;
                         });
                     }
 
                     ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
 
-                    if (latestLandmarks) {
-                        if (showSkeleton) {
-                            drawHandSkeleton(latestLandmarks);
-                        }
-
-                        const tip = latestLandmarks[8];
-                        const x = tip.x * canvas.width;
-                        const y = tip.y * canvas.height;
-
-                        ctx.beginPath();
-                        ctx.arc(x, y, strokeWidth / 2 + 2, 0, Math.PI * 2);
-                        ctx.fillStyle = strokeColor;
-                        ctx.fill();
-                        ctx.lineWidth = 1.5;
-                        ctx.strokeStyle = '#fff';
-                        ctx.stroke();
-
-                        if (isDrawing) {
-                            if (lastPoint) {
-                                drawCtx.beginPath();
-                                drawCtx.moveTo(lastPoint.x, lastPoint.y);
-                                drawCtx.lineTo(x, y);
-                                drawCtx.strokeStyle = strokeColor;
-                                drawCtx.lineWidth = strokeWidth;
-                                drawCtx.lineCap = 'round';
-                                drawCtx.lineJoin = 'round';
-                                drawCtx.stroke();
-                            }
-                            lastPoint = { x, y };
-                        } else {
-                            lastPoint = null;
-                        }
+                    if (latestPose) {
+                        drawBodyHUD(latestPose);
                     }
-
-                    ctx.drawImage(drawCanvas, 0, 0);
                 }
 
                 requestAnimationFrame(renderLoop);
@@ -387,7 +438,7 @@
         }
     }
 
-    startCamera();
+    startApp();
 </script>
 </body>
 </html>
