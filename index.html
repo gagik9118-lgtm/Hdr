@@ -91,13 +91,11 @@
             border-color: #555;
         }
     </style>
-
-    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/hands@0.4.1675469240/hands.js" crossorigin="anonymous"></script>
 </head>
 <body>
 
     <div id="hud">
-        <div class="badge" id="status">Загрузка модели...</div>
+        <div class="badge" id="status">Запуск камеры...</div>
         <div class="badge" id="fps">0 FPS</div>
     </div>
 
@@ -147,6 +145,8 @@
     let strokeWidth = 8;
     let lastPoint = null;
     let latestLandmarks = null;
+    let hands = null;
+    let aiBusy = false;
 
     let frameCount = 0;
     let lastTime = performance.now();
@@ -209,28 +209,6 @@
     }
     window.addEventListener('resize', fitCanvas);
 
-    const hands = new Hands({
-        locateFile: (file) => `https://cdn.jsdelivr.net/npm/@mediapipe/hands@0.4.1675469240/${file}`
-    });
-
-    hands.setOptions({
-        maxNumHands: 1,
-        modelComplexity: 0,
-        minDetectionConfidence: 0.55,
-        minTrackingConfidence: 0.5
-    });
-
-    hands.onResults((results) => {
-        if (results.multiHandLandmarks && results.multiHandLandmarks.length > 0) {
-            latestLandmarks = results.multiHandLandmarks[0];
-            statusEl.innerText = 'рука найдена ♥';
-        } else {
-            latestLandmarks = null;
-            statusEl.innerText = 'рука не видна...';
-            lastPoint = null;
-        }
-    });
-
     function drawHandSkeleton(landmarks) {
         const w = canvas.width;
         const h = canvas.height;
@@ -255,6 +233,76 @@
         }
     }
 
+    function loadScriptWithFallback(urls) {
+        return new Promise((resolve, reject) => {
+            let idx = 0;
+            function tryNext() {
+                if (idx >= urls.length) {
+                    reject(new Error('CDN недоступен'));
+                    return;
+                }
+                const s = document.createElement('script');
+                s.src = urls[idx];
+                s.crossOrigin = 'anonymous';
+                const timer = setTimeout(() => {
+                    s.remove();
+                    idx++;
+                    tryNext();
+                }, 4000);
+                s.onload = () => {
+                    clearTimeout(timer);
+                    resolve(urls[idx]);
+                };
+                s.onerror = () => {
+                    clearTimeout(timer);
+                    s.remove();
+                    idx++;
+                    tryNext();
+                };
+                document.head.appendChild(s);
+            }
+            tryNext();
+        });
+    }
+
+    async function initAI() {
+        statusEl.innerText = 'Гружу нейросеть...';
+        try {
+            const loadedUrl = await loadScriptWithFallback([
+                'https://unpkg.com/@mediapipe/hands@0.4.1675469240/hands.js',
+                'https://cdn.jsdelivr.net/npm/@mediapipe/hands@0.4.1675469240/hands.js',
+                'https://fastly.jsdelivr.net/npm/@mediapipe/hands@0.4.1675469240/hands.js'
+            ]);
+            const baseUrl = loadedUrl.replace('/hands.js', '/');
+
+            hands = new Hands({
+                locateFile: (file) => baseUrl + file
+            });
+
+            hands.setOptions({
+                maxNumHands: 1,
+                modelComplexity: 0,
+                minDetectionConfidence: 0.55,
+                minTrackingConfidence: 0.5
+            });
+
+            hands.onResults((results) => {
+                if (results.multiHandLandmarks && results.multiHandLandmarks.length > 0) {
+                    latestLandmarks = results.multiHandLandmarks[0];
+                    statusEl.innerText = 'рука найдена ♥';
+                } else {
+                    latestLandmarks = null;
+                    statusEl.innerText = 'рука не видна...';
+                    lastPoint = null;
+                }
+            });
+
+            statusEl.innerText = 'Покажи руку...';
+        } catch (e) {
+            statusEl.innerText = 'Ошибка сети (проверь интернет/VPN)';
+        }
+    }
+
     async function startCamera() {
         try {
             const stream = await navigator.mediaDevices.getUserMedia({
@@ -270,7 +318,7 @@
             await video.play();
             fitCanvas();
 
-            let aiBusy = false;
+            initAI();
 
             function renderLoop() {
                 frameCount++;
@@ -283,7 +331,7 @@
                 }
 
                 if (video.readyState >= 2) {
-                    if (!aiBusy) {
+                    if (hands && !aiBusy) {
                         aiBusy = true;
                         aiCtx.drawImage(video, 0, 0, aiCanvas.width, aiCanvas.height);
                         hands.send({ image: aiCanvas }).finally(() => {
