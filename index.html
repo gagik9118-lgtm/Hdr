@@ -5,103 +5,160 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
     <title>Hand Skeleton Redmi 12</title>
     <style>
-        * { box-sizing: border-box; margin: 0; padding: 0; }
+        * { box-sizing: border-box; margin: 0; padding: 0; user-select: none; -webkit-tap-highlight-color: transparent; }
         body {
-            background: #0d0d0d;
+            background: #000;
             color: #fff;
             font-family: system-ui, -apple-system, sans-serif;
             overflow: hidden;
-            display: flex;
-            flex-direction: column;
+            width: 100vw;
             height: 100vh;
-        }
-        #hud {
-            position: absolute;
-            top: 10px;
-            left: 10px;
-            right: 10px;
-            z-index: 10;
             display: flex;
-            justify-content: space-between;
             align-items: center;
-            background: rgba(0, 0, 0, 0.65);
-            padding: 8px 14px;
-            border-radius: 12px;
-            backdrop-filter: blur(4px);
+            justify-content: center;
         }
-        #fps { font-weight: bold; color: #00ff88; font-size: 16px; }
-        #status { font-size: 13px; color: #ccc; }
-        .controls {
-            position: absolute;
-            bottom: 20px;
-            left: 50%;
-            transform: translateX(-50%);
-            z-index: 10;
-            display: flex;
-            gap: 10px;
-            background: rgba(0, 0, 0, 0.75);
-            padding: 10px 16px;
-            border-radius: 16px;
-        }
-        button {
-            background: #2563eb;
-            color: white;
-            border: none;
-            padding: 10px 16px;
-            border-radius: 10px;
-            font-size: 14px;
-            font-weight: 600;
-            cursor: pointer;
-        }
-        button:active { transform: scale(0.95); }
-        button.off { background: #4b5563; }
-        button.danger { background: #dc2626; }
         canvas {
-            width: 100%;
-            height: 100%;
-            object-fit: cover;
-            transform: scaleX(-1); /* Зеркалим как селфи-камеру */
+            max-width: 100%;
+            max-height: 100%;
+            transform: scaleX(-1);
         }
         video { display: none; }
+
+        #hud {
+            position: absolute;
+            top: 12px;
+            left: 12px;
+            right: 12px;
+            z-index: 20;
+            display: flex;
+            justify-content: space-between;
+            pointer-events: none;
+        }
+        .badge {
+            background: rgba(0, 0, 0, 0.65);
+            padding: 6px 12px;
+            border-radius: 20px;
+            font-size: 13px;
+            border: 1px solid rgba(255,255,255,0.1);
+        }
+        #fps { color: #00ff88; font-weight: bold; }
+
+        .ui-bottom {
+            position: absolute;
+            bottom: 24px;
+            left: 50%;
+            transform: translateX(-50%);
+            z-index: 20;
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            gap: 10px;
+            width: 96%;
+        }
+        .colors {
+            display: flex;
+            gap: 10px;
+            background: rgba(0, 0, 0, 0.65);
+            padding: 6px 14px;
+            border-radius: 20px;
+        }
+        .color-dot {
+            width: 24px;
+            height: 24px;
+            border-radius: 50%;
+            border: 2px solid transparent;
+            cursor: pointer;
+        }
+        .color-dot.active { border-color: #fff; transform: scale(1.15); }
+
+        .controls {
+            display: flex;
+            flex-wrap: wrap;
+            justify-content: center;
+            gap: 6px;
+        }
+        button {
+            background: rgba(15, 25, 18, 0.85);
+            color: #00ff88;
+            border: 1px solid #00ff88;
+            padding: 8px 12px;
+            border-radius: 10px;
+            font-size: 12px;
+            font-weight: 600;
+        }
+        button.off {
+            color: #999;
+            border-color: #555;
+        }
     </style>
-    <!-- Подключаем библиотеки MediaPipe -->
-    <script src="https://jsdelivr.net" crossorigin="anonymous"></script>
-    <script src="https://jsdelivr.net" crossorigin="anonymous"></script>
+
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/hands@0.4.1675469240/hands.js" crossorigin="anonymous"></script>
 </head>
 <body>
 
     <div id="hud">
-        <span id="status">Загрузка модели...</span>
-        <span id="fps">0 FPS</span>
+        <div class="badge" id="status">Загрузка модели...</div>
+        <div class="badge" id="fps">0 FPS</div>
     </div>
 
-    <video id="video" playsinline></video>
+    <video id="video" playsinline muted></video>
     <canvas id="canvas"></canvas>
 
-    <div class="controls">
-        <button id="btn-draw" onclick="toggleDraw()">Рисовать: ВЫКЛ</button>
-        <button id="btn-skel" onclick="toggleSkel()">Скелет: ВКЛ</button>
-        <button class="danger" onclick="clearLines()">Очистить</button>
+    <div class="ui-bottom">
+        <div class="colors">
+            <div class="color-dot active" style="background:#00ff88" data-color="#00ff88"></div>
+            <div class="color-dot" style="background:#00d2ff" data-color="#00d2ff"></div>
+            <div class="color-dot" style="background:#ff4dff" data-color="#ff4dff"></div>
+            <div class="color-dot" style="background:#ffaa00" data-color="#ffaa00"></div>
+            <div class="color-dot" style="background:#ffffff" data-color="#ffffff"></div>
+        </div>
+        <div class="controls">
+            <button id="btn-draw" class="off" onclick="toggleDraw()">Рисовать: ВЫКЛ</button>
+            <button id="btn-skel" onclick="toggleSkel()">Скелет: ВКЛ</button>
+            <button onclick="clearLines()">Очистить</button>
+            <button id="btn-size" onclick="cycleSize()">Толщина: 8</button>
+        </div>
     </div>
 
 <script>
     const video = document.getElementById('video');
     const canvas = document.getElementById('canvas');
-    const ctx = canvas.getContext('2d', { alpha: false }); // Отключаем прозрачность для буста FPS
-    const fpsEl = document.getElementById('fps');
+    const ctx = canvas.getContext('2d', { alpha: false });
     const statusEl = document.getElementById('status');
+    const fpsEl = document.getElementById('fps');
 
-    // Отдельный невидимый слой только для линий рисунка, чтобы не тормозило
     const drawCanvas = document.createElement('canvas');
     const drawCtx = drawCanvas.getContext('2d');
 
+    const aiCanvas = document.createElement('canvas');
+    const aiCtx = aiCanvas.getContext('2d', { alpha: false });
+
+    const BONES = [
+        [0,1],[1,2],[2,3],[3,4],
+        [0,5],[5,6],[6,7],[7,8],
+        [5,9],[9,10],[10,11],[11,12],
+        [9,13],[13,14],[14,15],[15,16],
+        [13,17],[0,17],[17,18],[18,19],[19,20]
+    ];
+
     let isDrawing = false;
     let showSkeleton = true;
+    let strokeColor = '#00ff88';
+    let strokeWidth = 8;
     let lastPoint = null;
+    let latestLandmarks = null;
 
-    // Счётчик FPS
     let frameCount = 0;
     let lastTime = performance.now();
+
+    document.querySelectorAll('.color-dot').forEach(dot => {
+        dot.addEventListener('click', () => {
+            document.querySelectorAll('.color-dot').forEach(d => d.classList.remove('active'));
+            dot.classList.add('active');
+            strokeColor = dot.dataset.color;
+            lastPoint = null;
+        });
+    });
 
     function toggleDraw() {
         isDrawing = !isDrawing;
@@ -123,76 +180,86 @@
         lastPoint = null;
     }
 
-    // Настройка нейросети под слабый мобильный GPU
+    function cycleSize() {
+        const sizes = [4, 8, 14, 22];
+        strokeWidth = sizes[(sizes.indexOf(strokeWidth) + 1) % sizes.length];
+        document.getElementById('btn-size').innerText = 'Толщина: ' + strokeWidth;
+    }
+
+    function fitCanvas() {
+        if (!video.videoWidth || !video.videoHeight) return;
+        canvas.width = video.videoWidth;
+        canvas.height = video.videoHeight;
+        drawCanvas.width = video.videoWidth;
+        drawCanvas.height = video.videoHeight;
+
+        aiCanvas.width = 256;
+        aiCanvas.height = Math.round(256 * (video.videoHeight / video.videoWidth));
+
+        const screenRatio = window.innerWidth / window.innerHeight;
+        const videoRatio = video.videoWidth / video.videoHeight;
+
+        if (screenRatio > videoRatio) {
+            canvas.style.height = '100vh';
+            canvas.style.width = 'auto';
+        } else {
+            canvas.style.width = '100vw';
+            canvas.style.height = 'auto';
+        }
+    }
+    window.addEventListener('resize', fitCanvas);
+
     const hands = new Hands({
-        locateFile: (file) => `https://jsdelivr.net{file}`
+        locateFile: (file) => `https://cdn.jsdelivr.net/npm/@mediapipe/hands@0.4.1675469240/${file}`
     });
 
     hands.setOptions({
-        maxNumHands: 1,             // 1 рука = максимальный FPS
-        modelComplexity: 0,         // 0 = Lite-модель (критично для Redmi 12)
-        minDetectionConfidence: 0.6,
+        maxNumHands: 1,
+        modelComplexity: 0,
+        minDetectionConfidence: 0.55,
         minTrackingConfidence: 0.5
     });
 
     hands.onResults((results) => {
-        statusEl.innerText = 'Работает';
-        
-        // Считаем реальный FPS
-        frameCount++;
-        const now = performance.now();
-        if (now - lastTime >= 1000) {
-            fpsEl.innerText = `${frameCount} FPS`;
-            fpsEl.style.color = frameCount >= 25 ? '#00ff88' : '#ffaa00';
-            frameCount = 0;
-            lastTime = now;
-        }
-
-        // Рисуем кадр с камеры
-        ctx.drawImage(results.image, 0, 0, canvas.width, canvas.height);
-
         if (results.multiHandLandmarks && results.multiHandLandmarks.length > 0) {
-            const landmarks = results.multiHandLandmarks[0];
-
-            // 1. Отрисовка ПОЛНОГО скелета кисти (все 21 точка и кости)
-            if (showSkeleton) {
-                drawConnectors(ctx, landmarks, HAND_CONNECTIONS, { color: '#00FF88', lineWidth: 3 });
-                drawLandmarks(ctx, landmarks, { color: '#FF0055', lineWidth: 1, radius: 3 });
-            }
-
-            // 2. Рисование кончиком указательного пальца (точка №8)
-            if (isDrawing) {
-                const indexTip = landmarks[8];
-                const x = indexTip.x * drawCanvas.width;
-                const y = indexTip.y * drawCanvas.height;
-
-                if (lastPoint) {
-                    drawCtx.beginPath();
-                    drawCtx.moveTo(lastPoint.x, lastPoint.y);
-                    drawCtx.lineTo(x, y);
-                    drawCtx.strokeStyle = '#00d2ff';
-                    drawCtx.lineWidth = 6;
-                    drawCtx.lineCap = 'round';
-                    drawCtx.stroke();
-                }
-                lastPoint = { x, y };
-            } else {
-                lastPoint = null;
-            }
+            latestLandmarks = results.multiHandLandmarks[0];
+            statusEl.innerText = 'рука найдена ♥';
         } else {
+            latestLandmarks = null;
+            statusEl.innerText = 'рука не видна...';
             lastPoint = null;
         }
-
-        // Накладываем слой с рисунком поверх камеры
-        ctx.drawImage(drawCanvas, 0, 0);
     });
 
-    // Запуск камеры в низком разрешении для высокого FPS
+    function drawHandSkeleton(landmarks) {
+        const w = canvas.width;
+        const h = canvas.height;
+
+        ctx.beginPath();
+        ctx.strokeStyle = '#00ff88';
+        ctx.lineWidth = 2.5;
+        for (let i = 0; i < BONES.length; i++) {
+            const a = landmarks[BONES[i][0]];
+            const b = landmarks[BONES[i][1]];
+            ctx.moveTo(a.x * w, a.y * h);
+            ctx.lineTo(b.x * w, b.y * h);
+        }
+        ctx.stroke();
+
+        ctx.fillStyle = '#ff0055';
+        for (let i = 0; i < landmarks.length; i++) {
+            const p = landmarks[i];
+            ctx.beginPath();
+            ctx.arc(p.x * w, p.y * h, 3, 0, Math.PI * 2);
+            ctx.fill();
+        }
+    }
+
     async function startCamera() {
         try {
             const stream = await navigator.mediaDevices.getUserMedia({
                 video: {
-                    facingMode: 'user', // Фронталка (поменяй на 'environment' для основной камеры)
+                    facingMode: 'user',
                     width: { ideal: 480 },
                     height: { ideal: 360 },
                     frameRate: { ideal: 30 }
@@ -201,27 +268,77 @@
             });
             video.srcObject = stream;
             await video.play();
+            fitCanvas();
 
-            canvas.width = video.videoWidth;
-            canvas.height = video.videoHeight;
-            drawCanvas.width = video.videoWidth;
-            drawCanvas.height = video.videoHeight;
+            let aiBusy = false;
 
-            // Цикл обработки кадров без лишних задержек
-            async function processFrame() {
-                if (video.readyState >= 2) {
-                    await hands.send({ image: video });
+            function renderLoop() {
+                frameCount++;
+                const now = performance.now();
+                if (now - lastTime >= 1000) {
+                    fpsEl.innerText = `${frameCount} FPS`;
+                    fpsEl.style.color = frameCount >= 24 ? '#00ff88' : '#ffaa00';
+                    frameCount = 0;
+                    lastTime = now;
                 }
-                requestAnimationFrame(processFrame);
+
+                if (video.readyState >= 2) {
+                    if (!aiBusy) {
+                        aiBusy = true;
+                        aiCtx.drawImage(video, 0, 0, aiCanvas.width, aiCanvas.height);
+                        hands.send({ image: aiCanvas }).finally(() => {
+                            aiBusy = false;
+                        });
+                    }
+
+                    ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
+
+                    if (latestLandmarks) {
+                        if (showSkeleton) {
+                            drawHandSkeleton(latestLandmarks);
+                        }
+
+                        const tip = latestLandmarks[8];
+                        const x = tip.x * canvas.width;
+                        const y = tip.y * canvas.height;
+
+                        ctx.beginPath();
+                        ctx.arc(x, y, strokeWidth / 2 + 2, 0, Math.PI * 2);
+                        ctx.fillStyle = strokeColor;
+                        ctx.fill();
+                        ctx.lineWidth = 1.5;
+                        ctx.strokeStyle = '#fff';
+                        ctx.stroke();
+
+                        if (isDrawing) {
+                            if (lastPoint) {
+                                drawCtx.beginPath();
+                                drawCtx.moveTo(lastPoint.x, lastPoint.y);
+                                drawCtx.lineTo(x, y);
+                                drawCtx.strokeStyle = strokeColor;
+                                drawCtx.lineWidth = strokeWidth;
+                                drawCtx.lineCap = 'round';
+                                drawCtx.lineJoin = 'round';
+                                drawCtx.stroke();
+                            }
+                            lastPoint = { x, y };
+                        } else {
+                            lastPoint = null;
+                        }
+                    }
+
+                    ctx.drawImage(drawCanvas, 0, 0);
+                }
+
+                requestAnimationFrame(renderLoop);
             }
-            processFrame();
+
+            renderLoop();
         } catch (err) {
             statusEl.innerText = 'Ошибка камеры: ' + err.message;
         }
     }
 
-    // Изначально кнопка рисования выключена визуально
-    document.getElementById('btn-draw').classList.add('off');
     startCamera();
 </script>
 </body>
