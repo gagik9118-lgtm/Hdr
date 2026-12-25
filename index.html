@@ -1,0 +1,506 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>Sweeping Line VFX</title>
+    <style>
+        * { box-sizing: border-box; margin: 0; padding: 0; user-select: none; -webkit-tap-highlight-color: transparent; }
+        body {
+            background: #000;
+            overflow: hidden;
+            width: 100vw;
+            height: 100vh;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+        }
+        canvas {
+            max-width: 100%;
+            max-height: 100%;
+            transform: scaleX(-1);
+        }
+        video { display: none; }
+
+        /* Стартовый невидимый триггер для разблокировки звука и микрофона в браузере (исчезает сразу после тапа) */
+        #tap-start {
+            position: fixed;
+            inset: 0;
+            background: rgba(0, 0, 0, 0.78);
+            color: rgba(255, 255, 255, 0.85);
+            font-family: system-ui, -apple-system, sans-serif;
+            font-size: 16px;
+            font-weight: 600;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            text-align: center;
+            padding: 24px;
+            z-index: 99;
+        }
+    </style>
+</head>
+<body>
+
+    <div id="tap-start">Нажми в любое место экрана для старта</div>
+    <video id="video" playsinline muted></video>
+    <canvas id="canvas"></canvas>
+
+<script>
+    const video = document.getElementById('video');
+    const canvas = document.getElementById('canvas');
+    const ctx = canvas.getContext('2d', { alpha: false });
+    const tapStart = document.getElementById('tap-start');
+
+    const aiCanvas = document.createElement('canvas');
+    const aiCtx = aiCanvas.getContext('2d', { alpha: false });
+
+    const BONES = [
+        [0,1],[1,2],[2,3],[3,4],
+        [0,5],[5,6],[6,7],[7,8],
+        [5,9],[9,10],[10,11],[11,12],
+        [9,13],[13,14],[14,15],[15,16],
+        [13,17],[0,17],[17,18],[18,19],[19,20]
+    ];
+
+    let latestHands = [];
+    let audioCtx = null;
+    let voiceArmed = true; // Активно сразу, а фраза "свипинг лайн" перевзводит и даёт писк
+
+    // Физика гибкой 3D-ленты для ЛАДОНЕЙ (18 сегментов)
+    const PALM_NODES = 18;
+    const palmRope = Array.from({ length: PALM_NODES }, () => ({ x: 0, y: 0, vx: 0, vy: 0 }));
+    let palmBeamActive = false;
+    let palmWasTogether = false;
+    let palmCooldown = 0;
+
+    // Физика гибкой 3D-ленты для УКАЗАТЕЛЬНЫХ ПАЛЬЦЕВ (16 сегментов)
+    const FINGER_NODES = 16;
+    const fingerRope = Array.from({ length: FINGER_NODES }, () => ({ x: 0, y: 0, vx: 0, vy: 0 }));
+    let fingerBeamActive = false;
+    let fingerWasTogether = false;
+    let fingerCooldown = 0;
+
+    let timePhase = 0;
+
+    function initAudio() {
+        if (!audioCtx) {
+            audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+        }
+        if (audioCtx.state === 'suspended') {
+            audioCtx.resume();
+        }
+    }
+
+    // Короткий чистый писк при голосовой команде "свипинг лайн"
+    function playVoiceBeep() {
+        try {
+            initAudio();
+            const osc = audioCtx.createOscillator();
+            const gain = audioCtx.createGain();
+            osc.type = 'sine';
+            osc.frequency.setValueAtTime(1150, audioCtx.currentTime);
+            osc.frequency.exponentialRampToValueAtTime(1480, audioCtx.currentTime + 0.14);
+            gain.gain.setValueAtTime(0.22, audioCtx.currentTime);
+            gain.gain.exponentialRampToValueAtTime(0.001, audioCtx.currentTime + 0.16);
+            osc.connect(gain);
+            gain.connect(audioCtx.destination);
+            osc.start();
+            osc.stop(audioCtx.currentTime + 0.16);
+        } catch (e) {}
+    }
+
+    // Непрерывное прослушивание команды "свипинг лайн" / "sweeping line"
+    function startVoiceControl() {
+        const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
+        if (!SpeechRecognition) return;
+
+        const recognition = new SpeechRecognition();
+        recognition.lang = 'ru-RU';
+        recognition.continuous = true;
+        recognition.interimResults = true;
+
+        recognition.onresult = (event) => {
+            for (let i = event.resultIndex; i < event.results.length; i++) {
+                const text = event.results[i][0].transcript.toLowerCase();
+                if (
+                    text.includes('свипинг') ||
+                    text.includes('слайм') ||
+                    text.includes('лайн') ||
+                    text.includes('sweeping') ||
+                    text.includes('line')
+                ) {
+                    voiceArmed = true;
+                    palmBeamActive = false;
+                    fingerBeamActive = false;
+                    playVoiceBeep();
+                }
+            }
+        };
+
+        recognition.onend = () => {
+            try { recognition.start(); } catch (e) {}
+        };
+
+        try { recognition.start(); } catch (e) {}
+    }
+
+    function fitCanvas() {
+        if (!video.videoWidth || !video.videoHeight) return;
+        canvas.width = video.videoWidth;
+        canvas.height = video.videoHeight;
+
+        // Оптимальный размер буфера для 25-30 FPS на Redmi 12 (Helio G88)
+        aiCanvas.width = 240;
+        aiCanvas.height = Math.round(240 * (video.videoHeight / video.videoWidth));
+
+        const screenRatio = window.innerWidth / window.innerHeight;
+        const videoRatio = video.videoWidth / video.videoHeight;
+
+        if (screenRatio > videoRatio) {
+            canvas.style.height = '100vh';
+            canvas.style.width = 'auto';
+        } else {
+            canvas.style.width = '100vw';
+            canvas.style.height = 'auto';
+        }
+    }
+    window.addEventListener('resize', fitCanvas);
+
+    // Центр ладони (среднее между запястьем 0 и основаниями пальцев 5, 9, 13, 17)
+    function getPalmCenter(lm) {
+        const w = canvas.width;
+        const h = canvas.height;
+        const x = ((lm[0].x + lm[5].x + lm[9].x + lm[13].x + lm[17].x) / 5) * w;
+        const y = ((lm[0].y + lm[5].y + lm[9].y + lm[13].y + lm[17].y) / 5) * h;
+        return { x, y };
+    }
+
+    // Сброс узлов ленты в прямую линию между двумя точками при старте
+    function resetRope(rope, p1, p2) {
+        for (let i = 0; i < rope.length; i++) {
+            const t = i / (rope.length - 1);
+            rope[i].x = p1.x + (p2.x - p1.x) * t;
+            rope[i].y = p1.y + (p2.y - p1.y) * t;
+            rope[i].vx = 0;
+            rope[i].vy = 0;
+        }
+    }
+
+    // Обновление физики гибкой 3D-линии (инерция + волна + натяжение)
+    function updateRope(rope, p1, p2, waveAmp) {
+        const n = rope.length;
+        rope[0].x = p1.x;
+        rope[0].y = p1.y;
+        rope[n - 1].x = p2.x;
+        rope[n - 1].y = p2.y;
+
+        const dx = p2.x - p1.x;
+        const dy = p2.y - p1.y;
+        const len = Math.hypot(dx, dy) || 1;
+        // Нормаль перпендикулярно линии между руками
+        const nx = -dy / len;
+        const ny = dx / len;
+
+        for (let i = 1; i < n - 1; i++) {
+            const t = i / (n - 1);
+            const arch = Math.sin(t * Math.PI); // 0 на краях, 1 в центре
+
+            // Целевая точка с плавным 3D-изгибом при движении
+            const wave = Math.sin(t * Math.PI * 2 - timePhase * 4.5) * waveAmp * arch;
+            const targetX = p1.x + dx * t + nx * wave;
+            const targetY = p1.y + dy * t + ny * wave;
+
+            // Пружинно-инерционное следование (создаёт эффект живой гибкой трубы)
+            rope[i].vx = (rope[i].vx + (targetX - rope[i].x) * 0.24) * 0.72;
+            rope[i].vy = (rope[i].vy + (targetY - rope[i].y) * 0.24) * 0.72;
+
+            rope[i].x += rope[i].vx;
+            rope[i].y += rope[i].vy;
+        }
+    }
+
+    // Отрисовка объёмной гибкой 3D-линии (трубки с градиентом, свечением и световым бликом)
+    function draw3DSweepingLine(rope, baseWidth, colorMain, colorCore) {
+        const n = rope.length;
+        if (n < 2) return;
+
+        ctx.save();
+        ctx.lineCap = 'round';
+        ctx.lineJoin = 'round';
+
+        // Вспомогательная функция гладкой кривой через все узлы
+        function traceSmoothPath() {
+            ctx.beginPath();
+            ctx.moveTo(rope[0].x, rope[0].y);
+            for (let i = 1; i < n - 1; i++) {
+                const xc = (rope[i].x + rope[i + 1].x) * 0.5;
+                const yc = (rope[i].y + rope[i + 1].y) * 0.5;
+                ctx.quadraticCurveTo(rope[i].x, rope[i].y, xc, yc);
+            }
+            ctx.lineTo(rope[n - 1].x, rope[n - 1].y);
+        }
+
+        // 1. Внешнее объёмное неоновое свечение
+        ctx.shadowColor = colorMain;
+        ctx.shadowBlur = baseWidth * 1.1;
+        ctx.strokeStyle = colorMain;
+        ctx.lineWidth = baseWidth;
+        traceSmoothPath();
+        ctx.stroke();
+
+        // 2. Тёмная объёмная обводка внутри для создания глубины (3D-эффект трубы)
+        ctx.shadowBlur = 0;
+        ctx.strokeStyle = 'rgba(5, 15, 25, 0.55)';
+        ctx.lineWidth = baseWidth * 0.68;
+        traceSmoothPath();
+        ctx.stroke();
+
+        // 3. Яркий световой стержень в центре
+        ctx.strokeStyle = colorMain;
+        ctx.lineWidth = baseWidth * 0.44;
+        traceSmoothPath();
+        ctx.stroke();
+
+        // 4. Белый зеркальный блик (делает линию похожей на гибкий 3D-жгут/плазму)
+        ctx.strokeStyle = colorCore;
+        ctx.lineWidth = Math.max(2, baseWidth * 0.16);
+        traceSmoothPath();
+        ctx.stroke();
+
+        // 5. Световые сферы-крепления на концах (в точках касания ладоней / пальцев)
+        [rope[0], rope[n - 1]].forEach(pt => {
+            ctx.beginPath();
+            ctx.arc(pt.x, pt.y, baseWidth * 0.52, 0, Math.PI * 2);
+            ctx.fillStyle = colorMain;
+            ctx.fill();
+
+            ctx.beginPath();
+            ctx.arc(pt.x, pt.y, baseWidth * 0.24, 0, Math.PI * 2);
+            ctx.fillStyle = '#ffffff';
+            ctx.fill();
+        });
+
+        ctx.restore();
+    }
+
+    // Скелет руки + ТОЧКИ ТОЛЬКО НА УКАЗАТЕЛЬНЫХ ПАЛЬЦАХ (точка №8)
+    function drawCleanHandSkeleton(lm) {
+        const w = canvas.width;
+        const h = canvas.height;
+
+        // Тонкие чёткие линии костей
+        ctx.beginPath();
+        ctx.strokeStyle = 'rgba(0, 255, 170, 0.85)';
+        ctx.lineWidth = 2;
+        for (let i = 0; i < BONES.length; i++) {
+            const a = lm[BONES[i][0]];
+            const b = lm[BONES[i][1]];
+            ctx.moveTo(a.x * w, a.y * h);
+            ctx.lineTo(b.x * w, b.y * h);
+        }
+        ctx.stroke();
+
+        // Точка ТОЛЬКО на кончике указательного пальца (№8)
+        const indexTip = lm[8];
+        const ix = indexTip.x * w;
+        const iy = indexTip.y * h;
+
+        ctx.beginPath();
+        ctx.arc(ix, iy, 5.5, 0, Math.PI * 2);
+        ctx.fillStyle = '#00f0ff';
+        ctx.fill();
+        ctx.lineWidth = 1.5;
+        ctx.strokeStyle = '#ffffff';
+        ctx.stroke();
+    }
+
+    const CDNS = [
+        'https://unpkg.com/@mediapipe',
+        'https://cdn.jsdelivr.net/npm/@mediapipe',
+        'https://fastly.jsdelivr.net/npm/@mediapipe'
+    ];
+
+    function loadScriptWithTimeout(url, timeout = 4500) {
+        return new Promise((resolve, reject) => {
+            const s = document.createElement('script');
+            s.src = url;
+            s.crossOrigin = 'anonymous';
+            const timer = setTimeout(() => { s.remove(); reject(); }, timeout);
+            s.onload = () => { clearTimeout(timer); resolve(); };
+            s.onerror = () => { clearTimeout(timer); s.remove(); reject(); };
+            document.body.appendChild(s);
+        });
+    }
+
+    async function initHands() {
+        let activeCdn = null;
+        for (let i = 0; i < CDNS.length; i++) {
+            try {
+                await loadScriptWithTimeout(`${CDNS[i]}/hands@0.4.1675469240/hands.js`, 5000);
+                activeCdn = CDNS[i];
+                break;
+            } catch (e) {}
+        }
+        if (!activeCdn || typeof Hands === 'undefined') return null;
+
+        const hands = new Hands({
+            locateFile: (file) => `${activeCdn}/hands@0.4.1675469240/${file}`
+        });
+
+        hands.setOptions({
+            maxNumHands: 2,
+            modelComplexity: 0, // Максимальный FPS на Redmi 12
+            minDetectionConfidence: 0.55,
+            minTrackingConfidence: 0.55
+        });
+
+        hands.onResults((res) => {
+            latestHands = res.multiHandLandmarks || [];
+        });
+
+        return hands;
+    }
+
+    async function startCamera() {
+        try {
+            const stream = await navigator.mediaDevices.getUserMedia({
+                video: {
+                    facingMode: 'user',
+                    width: { ideal: 480 },
+                    height: { ideal: 360 },
+                    frameRate: { ideal: 30 }
+                },
+                audio: false
+            });
+            video.srcObject = stream;
+            await video.play();
+            fitCanvas();
+
+            const hands = await initHands();
+            let aiBusy = false;
+
+            function renderLoop() {
+                timePhase += 0.03;
+
+                if (video.readyState >= 2) {
+                    if (hands && !aiBusy) {
+                        aiBusy = true;
+                        aiCtx.drawImage(video, 0, 0, aiCanvas.width, aiCanvas.height);
+                        hands.send({ image: aiCanvas }).finally(() => { aiBusy = false; });
+                    }
+
+                    // 1. Чистый кадр с камеры
+                    ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
+
+                    // 2. Рисуем скелеты рук (точки только на указательных пальцах)
+                    for (let i = 0; i < latestHands.length; i++) {
+                        drawCleanHandSkeleton(latestHands[i]);
+                    }
+
+                    // 3. Логика соединения и разведения двух рук
+                    if (latestHands.length === 2 && voiceArmed) {
+                        const h1 = latestHands[0];
+                        const h2 = latestHands[1];
+
+                        const w = canvas.width;
+                        const h = canvas.height;
+                        const now = performance.now();
+
+                        // Масштаб ладони в пикселях для адаптивной толщины и дистанции срабатывания
+                        const palmScale = Math.hypot((h1[0].x - h1[9].x) * w, (h1[0].y - h1[9].y) * h);
+
+                        // --- ПРОВЕРКА №1: ЛАДОНИ ---
+                        const p1 = getPalmCenter(h1);
+                        const p2 = getPalmCenter(h2);
+                        const palmDist = Math.hypot(p1.x - p2.x, p1.y - p2.y);
+
+                        const palmsTouchThreshold = palmScale * 0.85;
+                        const palmsSeparateThreshold = palmScale * 1.15;
+
+                        if (palmDist < palmsTouchThreshold) {
+                            if (!palmWasTogether && now - palmCooldown > 700) {
+                                if (palmBeamActive) {
+                                    // Соединили ладони обратно -> выключаем толстую линию
+                                    palmBeamActive = false;
+                                    palmCooldown = now;
+                                } else {
+                                    // Ладони сомкнуты, ждём разведения
+                                    palmWasTogether = true;
+                                }
+                            }
+                        } else if (palmWasTogether && palmDist > palmsSeparateThreshold) {
+                            // Начали разводить ладони -> запускаем толстую гибкую линию!
+                            palmWasTogether = false;
+                            palmBeamActive = true;
+                            fingerBeamActive = false; // Чтобы не мешали друг другу
+                            palmCooldown = now;
+                            resetRope(palmRope, p1, p2);
+                        }
+
+                        // --- ПРОВЕРКА №2: УКАЗАТЕЛЬНЫЕ ПАЛЬЦЫ ---
+                        const f1 = { x: h1[8].x * w, y: h1[8].y * h };
+                        const f2 = { x: h2[8].x * w, y: h2[8].y * h };
+                        const fingerDist = Math.hypot(f1.x - f2.x, f1.y - f2.y);
+
+                        const fingersTouchThreshold = Math.max(26, palmScale * 0.36);
+                        const fingersSeparateThreshold = Math.max(42, palmScale * 0.55);
+
+                        // Проверяем пальцы, только если ладони сейчас не прижаты друг к другу
+                        if (palmDist > palmsTouchThreshold * 1.1) {
+                            if (fingerDist < fingersTouchThreshold) {
+                                if (!fingerWasTogether && now - fingerCooldown > 700) {
+                                    if (fingerBeamActive) {
+                                        // Снова свели указательные пальцы -> выключаем тонкую линию
+                                        fingerBeamActive = false;
+                                        fingerCooldown = now;
+                                    } else {
+                                        fingerWasTogether = true;
+                                    }
+                                }
+                            } else if (fingerWasTogether && fingerDist > fingersSeparateThreshold) {
+                                // Разводим указательные пальцы -> включаем тонкую гибкую линию!
+                                fingerWasTogether = false;
+                                fingerBeamActive = true;
+                                palmBeamActive = false;
+                                fingerCooldown = now;
+                                resetRope(fingerRope, f1, f2);
+                            }
+                        }
+
+                        // Отрисовка активной толстой 3D-линии между ладонями
+                        if (palmBeamActive) {
+                            const thick = Math.max(20, palmScale * 0.34);
+                            updateRope(palmRope, p1, p2, thick * 0.65);
+                            draw3DSweepingLine(palmRope, thick, '#00e5ff', '#ffffff');
+                        }
+
+                        // Отрисовка активной тонкой 3D-линии между указательными пальцами
+                        if (fingerBeamActive) {
+                            const thin = Math.max(7, palmScale * 0.11);
+                            updateRope(fingerRope, f1, f2, thin * 1.4);
+                            draw3DSweepingLine(fingerRope, thin, '#00ff88', '#ffffff');
+                        }
+                    } else if (latestHands.length < 2) {
+                        palmWasTogether = false;
+                        fingerWasTogether = false;
+                    }
+                }
+
+                requestAnimationFrame(renderLoop);
+            }
+
+            renderLoop();
+        } catch (err) {}
+    }
+
+    // Запуск по первому тапу (требование Android-браузеров для микрофона и звука)
+    tapStart.addEventListener('click', () => {
+        tapStart.style.display = 'none';
+        initAudio();
+        startVoiceControl();
+        startCamera();
+    }, { once: true });
+</script>
+</body>
+</html>
