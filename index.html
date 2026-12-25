@@ -1,0 +1,226 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>Body Tracker Redmi 12</title>
+    <style>
+        * { box-sizing: border-box; margin: 0; padding: 0; }
+        body {
+            background: #0a0a0a;
+            color: #fff;
+            font-family: system-ui, -apple-system, sans-serif;
+            overflow: hidden;
+            height: 100vh;
+            display: flex;
+            flex-direction: column;
+        }
+        #hud {
+            position: absolute;
+            top: 12px;
+            left: 12px;
+            right: 12px;
+            z-index: 10;
+            background: rgba(0, 0, 0, 0.75);
+            padding: 12px 16px;
+            border-radius: 14px;
+            border: 1px solid #333;
+        }
+        #detected-parts {
+            font-size: 18px;
+            font-weight: 700;
+            color: #00ff88;
+            margin-bottom: 4px;
+        }
+        #fps {
+            font-size: 12px;
+            color: #aaa;
+        }
+        canvas {
+            width: 100%;
+            height: 100%;
+            object-fit: cover;
+        }
+        /* Зеркалим картинку только для фронтальной камеры */
+        .mirror {
+            transform: scaleX(-1);
+        }
+        video { display: none; }
+        .controls {
+            position: absolute;
+            bottom: 24px;
+            left: 50%;
+            transform: translateX(-50%);
+            z-index: 10;
+        }
+        button {
+            background: #2563eb;
+            color: white;
+            border: none;
+            padding: 14px 24px;
+            border-radius: 12px;
+            font-size: 16px;
+            font-weight: 600;
+            box-shadow: 0 4px 15px rgba(37, 99, 235, 0.4);
+            cursor: pointer;
+        }
+        button:active { transform: scale(0.95); }
+    </style>
+    <!-- Подключаем MediaPipe Pose -->
+    <script src="https://jsdelivr.net" crossorigin="anonymous"></script>
+    <script src="https://jsdelivr.net" crossorigin="anonymous"></script>
+</head>
+<body>
+
+    <div id="hud">
+        <div id="detected-parts">Загрузка нейросети...</div>
+        <div id="fps">FPS: 0 | Камера: Фронтальная</div>
+    </div>
+
+    <video id="video" playsinline></video>
+    <canvas id="canvas" class="mirror"></canvas>
+
+    <div class="controls">
+        <button onclick="switchCamera()">🔄 Сменить камеру</button>
+    </div>
+
+<script>
+    const video = document.getElementById('video');
+    const canvas = document.getElementById('canvas');
+    const ctx = canvas.getContext('2d', { alpha: false });
+    const partsEl = document.getElementById('detected-parts');
+    const fpsEl = document.getElementById('fps');
+
+    let currentFacingMode = 'user'; // 'user' - фронталка, 'environment' - основная
+    let currentStream = null;
+    let animationId = null;
+
+    let frameCount = 0;
+    let lastTime = performance.now();
+
+    // Настройка нейросети под процессор Redmi 12 (Helio G88)
+    const pose = new Pose({
+        locateFile: (file) => `https://jsdelivr.net{file}`
+    });
+
+    pose.setOptions({
+        modelComplexity: 0,         // 0 = Lite (максимальный FPS на Redmi 12)
+        smoothLandmarks: true,
+        minDetectionConfidence: 0.6,
+        minTrackingConfidence: 0.5
+    });
+
+    // Функция анализа, какие части тела сейчас в кадре
+    function detectBodyParts(landmarks) {
+        const isVisible = (index) => landmarks[index] && landmarks[index].visibility > 0.65;
+        let parts = [];
+
+        // Голова (нос, глаза, уши: индексы 0-10)
+        if (isVisible(0) || isVisible(2) || isVisible(5)) {
+            parts.push("Голова");
+        }
+        // Плечи и корпус (11, 12, 23, 24)
+        if (isVisible(11) && isVisible(12)) {
+            parts.push("Плечи");
+        }
+        // Левая рука в кадре (на экране справа при зеркале) — локоть 13, кисть 15
+        if (isVisible(13) || isVisible(15)) {
+            parts.push("Левая рука");
+        }
+        // Правая рука в кадре — локоть 14, кисть 16
+        if (isVisible(14) || isVisible(16)) {
+            parts.push("Правая рука");
+        }
+        // Левая нога — колено 25, стопа 27
+        if (isVisible(25) || isVisible(27)) {
+            parts.push("Левая нога");
+        }
+        // Правая нога — колено 26, стопа 28
+        if (isVisible(26) || isVisible(28)) {
+            parts.push("Правая нога");
+        }
+
+        return parts.length > 0 ? "В кадре: " + parts.join(", ") : "Покажите часть тела";
+    }
+
+    pose.onResults((results) => {
+        // Считаем FPS
+        frameCount++;
+        const now = performance.now();
+        if (now - lastTime >= 1000) {
+            const camName = currentFacingMode === 'user' ? 'Фронтальная' : 'Основная';
+            fpsEl.innerText = `FPS: ${frameCount} | Камера: ${camName}`;
+            frameCount = 0;
+            lastTime = now;
+        }
+
+        ctx.drawImage(results.image, 0, 0, canvas.width, canvas.height);
+
+        if (results.poseLandmarks) {
+            // Рисуем линии (кости) и точки (суставы)
+            drawConnectors(ctx, results.poseLandmarks, POSE_CONNECTIONS, { color: '#00FF88', lineWidth: 3 });
+            drawLandmarks(ctx, results.poseLandmarks, { color: '#FF0055', lineWidth: 1, radius: 3 });
+
+            // Определяем и пишем части тела
+            partsEl.innerText = detectBodyParts(results.poseLandmarks);
+        } else {
+            partsEl.innerText = "Человек не обнаружен";
+        }
+    });
+
+    async function startCamera() {
+        // Останавливаем старый поток перед запуском нового
+        if (currentStream) {
+            currentStream.getTracks().forEach(track => track.stop());
+        }
+        if (animationId) {
+            cancelAnimationFrame(animationId);
+        }
+
+        try {
+            currentStream = await navigator.mediaDevices.getUserMedia({
+                video: {
+                    facingMode: currentFacingMode,
+                    width: { ideal: 480 },
+                    height: { ideal: 360 },
+                    frameRate: { ideal: 30 }
+                },
+                audio: false
+            });
+
+            video.srcObject = currentStream;
+            await video.play();
+
+            canvas.width = video.videoWidth;
+            canvas.height = video.videoHeight;
+
+            // Управляем зеркалированием
+            if (currentFacingMode === 'user') {
+                canvas.classList.add('mirror');
+            } else {
+                canvas.classList.remove('mirror');
+            }
+
+            async function processFrame() {
+                if (video.readyState >= 2) {
+                    await pose.send({ image: video });
+                }
+                animationId = requestAnimationFrame(processFrame);
+            }
+            processFrame();
+
+        } catch (err) {
+            partsEl.innerText = "Ошибка камеры: " + err.message;
+        }
+    }
+
+    function switchCamera() {
+        currentFacingMode = currentFacingMode === 'user' ? 'environment' : 'user';
+        partsEl.innerText = "Переключение камеры...";
+        startCamera();
+    }
+
+    startCamera();
+</script>
+</body>
+</html>
