@@ -3,9 +3,9 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
-    <title>Body Ruler Redmi 12</title>
+    <title>Universal AR Ruler</title>
     <style>
-        * { box-sizing: border-box; margin: 0; padding: 0; }
+        * { box-sizing: border-box; margin: 0; padding: 0; user-select: none; -webkit-user-select: none; }
         body {
             background: #000;
             color: #fff;
@@ -14,7 +14,10 @@
             height: 100vh;
             width: 100vw;
         }
-        canvas {
+        video, canvas {
+            position: absolute;
+            top: 0;
+            left: 0;
             width: 100%;
             height: 100%;
             object-fit: cover;
@@ -22,8 +25,6 @@
         .mirror {
             transform: scaleX(-1);
         }
-        video { display: none; }
-        
         #hud {
             position: absolute;
             top: 12px;
@@ -33,31 +34,23 @@
             display: flex;
             justify-content: space-between;
             align-items: center;
-            background: rgba(15, 15, 15, 0.75);
-            padding: 10px 14px;
+            background: rgba(15, 15, 15, 0.8);
+            padding: 12px 16px;
             border-radius: 14px;
             backdrop-filter: blur(6px);
-            border: 1px solid rgba(255,255,255,0.1);
+            border: 1px solid rgba(255,255,255,0.15);
+            pointer-events: none;
         }
-        #info {
-            display: flex;
-            flex-direction: column;
-        }
-        #part-name {
-            font-size: 15px;
-            font-weight: 700;
-            color: #00ff88;
+        #status-text {
+            font-size: 14px;
+            font-weight: 600;
+            color: #38bdf8;
         }
         #cm-value {
-            font-size: 22px;
+            font-size: 24px;
             font-weight: 800;
-            color: #fff;
+            color: #00ff88;
         }
-        #fps {
-            font-size: 12px;
-            color: #aaa;
-        }
-
         .controls {
             position: absolute;
             bottom: 24px;
@@ -65,182 +58,176 @@
             transform: translateX(-50%);
             z-index: 10;
             display: flex;
-            gap: 10px;
-            width: 92%;
-            max-width: 400px;
+            gap: 8px;
+            width: 94%;
+            max-width: 440px;
         }
         button {
             flex: 1;
             background: #2563eb;
             color: white;
             border: none;
-            padding: 14px 10px;
+            padding: 14px 8px;
             border-radius: 12px;
-            font-size: 14px;
+            font-size: 13px;
             font-weight: 600;
             cursor: pointer;
             box-shadow: 0 4px 12px rgba(0,0,0,0.4);
         }
         button:active { transform: scale(0.96); }
         button.calib { background: #10b981; color: #000; }
+        button.reset { background: #ef4444; color: #fff; }
     </style>
-    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/holistic/holistic.js" crossorigin="anonymous"></script>
 </head>
 <body>
 
     <div id="hud">
-        <div id="info">
-            <span id="part-name">Наведите на часть тела...</span>
-            <span id="cm-value">0.0 см</span>
+        <div>
+            <div id="status-text">1. Коснитесь экрана (2 точки)</div>
+            <div id="cm-value">0.0 см</div>
         </div>
-        <span id="fps">Загрузка...</span>
+        <div id="scale-info" style="font-size: 11px; color: #aaa; text-align: right;">
+            Масштаб:<br>не задан
+        </div>
     </div>
 
     <video id="video" playsinline></video>
-    <canvas id="canvas" class="mirror"></canvas>
+    <canvas id="canvas"></canvas>
 
     <div class="controls">
-        <button class="calib" onclick="calibrate()">📏 Калибровка (ладонь)</button>
+        <button class="calib" onclick="calibrateByCard()">💳 Эталон (8.56 см)</button>
+        <button class="reset" onclick="resetPoints()">🗑️ Сброс</button>
         <button onclick="switchCamera()">🔄 Камера</button>
     </div>
 
 <script>
     const video = document.getElementById('video');
     const canvas = document.getElementById('canvas');
-    const ctx = canvas.getContext('2d', { alpha: false });
-    const partNameEl = document.getElementById('part-name');
+    const ctx = canvas.getContext('2d');
+    const statusText = document.getElementById('status-text');
     const cmValueEl = document.getElementById('cm-value');
-    const fpsEl = document.getElementById('fps');
+    const scaleInfoEl = document.getElementById('scale-info');
 
     let facingMode = 'environment';
     let currentStream = null;
-    let pixelsPerCm = 12;
-    let lastHandWidthPx = 0;
+    let points = [];
+    let pixelsPerCm = null;
+    let draggingIndex = -1;
 
-    let frameCount = 0;
-    let lastTime = performance.now();
+    function resizeCanvas() {
+        canvas.width = window.innerWidth;
+        canvas.height = window.innerHeight;
+        draw();
+    }
+    window.addEventListener('resize', resizeCanvas);
 
-    const holistic = new Holistic({
-        locateFile: (file) => `https://cdn.jsdelivr.net/npm/@mediapipe/holistic/${file}`
-    });
-
-    holistic.setOptions({
-        modelComplexity: 0,
-        smoothLandmarks: true,
-        minDetectionConfidence: 0.6,
-        minTrackingConfidence: 0.5
-    });
-
-    function getDist(p1, p2) {
-        const dx = (p1.x - p2.x) * canvas.width;
-        const dy = (p1.y - p2.y) * canvas.height;
-        return Math.hypot(dx, dy);
+    function getTouchPos(e) {
+        const rect = canvas.getBoundingClientRect();
+        const clientX = e.touches ? e.touches[0].clientX : e.clientX;
+        const clientY = e.touches ? e.touches[0].clientY : e.clientY;
+        return {
+            x: clientX - rect.left,
+            y: clientY - rect.top
+        };
     }
 
-    function isVisible(p) {
-        return p && p.x > 0.05 && p.x < 0.95 && p.y > 0.05 && p.y < 0.95 && (p.visibility === undefined || p.visibility > 0.6);
+    canvas.addEventListener('pointerdown', (e) => {
+        const pos = getTouchPos(e);
+        // Проверяем, нажали ли на существующую точку для перетаскивания
+        for (let i = 0; i < points.length; i++) {
+            if (Math.hypot(points[i].x - pos.x, points[i].y - pos.y) < 30) {
+                draggingIndex = i;
+                return;
+            }
+        }
+        // Если точек меньше двух — ставим новую
+        if (points.length < 2) {
+            points.push(pos);
+            draggingIndex = points.length - 1;
+            updateMeasurement();
+            draw();
+        }
+    });
+
+    canvas.addEventListener('pointermove', (e) => {
+        if (draggingIndex !== -1) {
+            points[draggingIndex] = getTouchPos(e);
+            updateMeasurement();
+            draw();
+        }
+    });
+
+    canvas.addEventListener('pointerup', () => {
+        draggingIndex = -1;
+    });
+
+    function calibrateByCard() {
+        if (points.length < 2) {
+            alert('Сначала поставьте 2 точки по краям банковской карты (ширина 8.56 см) или ладони (~8.5 см), затем нажмите эту кнопку!');
+            return;
+        }
+        const pxDist = Math.hypot(points[1].x - points[0].x, points[1].y - points[0].y);
+        // Стандартная ширина банковской карты (ISO/IEC 7810 ID-1) = 8.56 см
+        pixelsPerCm = pxDist / 8.56;
+        scaleInfoEl.innerHTML = `Масштаб:<br>${pixelsPerCm.toFixed(1)} px/см`;
+        statusText.innerText = 'Откалибровано! Переставьте точки на объект';
+        statusText.style.color = '#00ff88';
+        updateMeasurement();
     }
 
-    function calibrate() {
-        if (lastHandWidthPx > 20) {
-            pixelsPerCm = lastHandWidthPx / 8.5;
-            partNameEl.innerText = 'Откалибровано по ладони!';
-            partNameEl.style.color = '#38bdf8';
+    function resetPoints() {
+        points = [];
+        cmValueEl.innerText = '0.0 см';
+        statusText.innerText = 'Поставьте 2 точки на экране';
+        statusText.style.color = '#38bdf8';
+        draw();
+    }
+
+    function updateMeasurement() {
+        if (points.length < 2) {
+            statusText.innerText = `Поставлено точек: ${points.length} из 2`;
+            return;
+        }
+        const pxDist = Math.hypot(points[1].x - points[0].x, points[1].y - points[0].y);
+        if (pixelsPerCm) {
+            const cm = (pxDist / pixelsPerCm).toFixed(1);
+            cmValueEl.innerText = `${cm} см`;
+            statusText.innerText = 'Тяните кружки для точного замера';
         } else {
-            alert('Покажите открытую ладонь в камеру, затем нажмите калибровку!');
+            cmValueEl.innerText = `${Math.round(pxDist)} px`;
+            statusText.innerText = 'Нажмите «Эталон» по карте (8.56 см)';
         }
     }
 
-    holistic.onResults((results) => {
-        frameCount++;
-        const now = performance.now();
-        if (now - lastTime >= 1000) {
-            fpsEl.innerText = `${frameCount} FPS`;
-            frameCount = 0;
-            lastTime = now;
-        }
+    function draw() {
+        ctx.clearRect(0, 0, canvas.width, canvas.height);
 
-        ctx.drawImage(results.image, 0, 0, canvas.width, canvas.height);
-
-        let targetLine = null;
-
-        const hand = results.rightHandLandmarks || results.leftHandLandmarks;
-        if (hand) {
-            lastHandWidthPx = getDist(hand[5], hand[17]);
-
-            const middleTipDist = getDist(hand[0], hand[12]);
-            const indexTipDist = getDist(hand[0], hand[8]);
-
-            if (indexTipDist > middleTipDist * 1.15) {
-                targetLine = { p1: hand[5], p2: hand[8], name: 'Указательный палец' };
-            } else {
-                targetLine = { p1: hand[0], p2: hand[12], name: 'Кисть (от запястья)' };
-            }
-        } 
-        else if (results.poseLandmarks) {
-            const p = results.poseLandmarks;
-            const segments = [
-                { a: p[13], b: p[15], name: 'Предплечье (лев.)' },
-                { a: p[14], b: p[16], name: 'Предплечье (прав.)' },
-                { a: p[11], b: p[13], name: 'Плечо (лев.)' },
-                { a: p[12], b: p[14], name: 'Плечо (прав.)' },
-                { a: p[11], b: p[12], name: 'Ширина плеч' },
-                { a: p[25], b: p[27], name: 'Голень (лев.)' },
-                { a: p[26], b: p[28], name: 'Голень (прав.)' }
-            ];
-
-            let bestDistToCenter = Infinity;
-
-            for (let seg of segments) {
-                if (isVisible(seg.a) && isVisible(seg.b)) {
-                    const midX = (seg.a.x + seg.b.x) / 2;
-                    const midY = (seg.a.y + seg.b.y) / 2;
-                    const distToCenter = Math.hypot(midX - 0.5, midY - 0.5);
-
-                    if (distToCenter < bestDistToCenter) {
-                        bestDistToCenter = distToCenter;
-                        targetLine = { p1: seg.a, p2: seg.b, name: seg.name };
-                    }
-                }
-            }
-        }
-
-        if (targetLine) {
-            const x1 = targetLine.p1.x * canvas.width;
-            const y1 = targetLine.p1.y * canvas.height;
-            const x2 = targetLine.p2.x * canvas.width;
-            const y2 = targetLine.p2.y * canvas.height;
-
-            const pxLength = Math.hypot(x2 - x1, y2 - y1);
-            const cmLength = (pxLength / pixelsPerCm).toFixed(1);
-
+        if (points.length === 2) {
             ctx.beginPath();
-            ctx.moveTo(x1, y1);
-            ctx.lineTo(x2, y2);
+            ctx.moveTo(points[0].x, points[0].y);
+            ctx.lineTo(points[1].x, points[1].y);
             ctx.strokeStyle = '#00ff88';
-            ctx.lineWidth = 5;
-            ctx.lineCap = 'round';
+            ctx.lineWidth = 4;
             ctx.stroke();
-
-            [ {x: x1, y: y1}, {x: x2, y: y2} ].forEach(pt => {
-                ctx.beginPath();
-                ctx.arc(pt.x, pt.y, 7, 0, Math.PI * 2);
-                ctx.fillStyle = '#ff0055';
-                ctx.fill();
-                ctx.lineWidth = 2;
-                ctx.strokeStyle = '#fff';
-                ctx.stroke();
-            });
-
-            partNameEl.innerText = targetLine.name;
-            partNameEl.style.color = '#00ff88';
-            cmValueEl.innerText = `${cmLength} см`;
-        } else {
-            partNameEl.innerText = 'Покажите часть тела...';
-            partNameEl.style.color = '#aaa';
-            cmValueEl.innerText = '0.0 см';
         }
-    });
+
+        points.forEach((pt, idx) => {
+            // Внешний полупрозрачный круг для удобства захвата пальцем
+            ctx.beginPath();
+            ctx.arc(pt.x, pt.y, 22, 0, Math.PI * 2);
+            ctx.fillStyle = 'rgba(255, 0, 85, 0.25)';
+            ctx.fill();
+
+            // Центр точки
+            ctx.beginPath();
+            ctx.arc(pt.x, pt.y, 7, 0, Math.PI * 2);
+            ctx.fillStyle = '#ff0055';
+            ctx.fill();
+            ctx.lineWidth = 2;
+            ctx.strokeStyle = '#fff';
+            ctx.stroke();
+        });
+    }
 
     async function startCamera() {
         if (currentStream) {
@@ -248,35 +235,25 @@
         }
 
         if (facingMode === 'user') {
-            canvas.classList.add('mirror');
+            video.classList.add('mirror');
         } else {
-            canvas.classList.remove('mirror');
+            video.classList.remove('mirror');
         }
 
         try {
             currentStream = await navigator.mediaDevices.getUserMedia({
                 video: {
                     facingMode: facingMode,
-                    width: { ideal: 480 },
-                    height: { ideal: 360 }
+                    width: { ideal: 1280 },
+                    height: { ideal: 720 }
                 },
                 audio: false
             });
             video.srcObject = currentStream;
             await video.play();
-
-            canvas.width = video.videoWidth;
-            canvas.height = video.videoHeight;
-
-            async function loop() {
-                if (video.readyState >= 2 && !video.paused) {
-                    await holistic.send({ image: video });
-                }
-                requestAnimationFrame(loop);
-            }
-            loop();
+            resizeCanvas();
         } catch (err) {
-            partNameEl.innerText = 'Ошибка камеры: ' + err.message;
+            statusText.innerText = 'Ошибка камеры: ' + err.message;
         }
     }
 
